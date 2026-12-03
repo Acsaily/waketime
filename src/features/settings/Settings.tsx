@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { version } from '../../../package.json';
 import type { AppApi, DeviceInfo } from '../../application/index';
 import { ExportPanel } from './Export';
 import {
@@ -418,7 +419,7 @@ export function Settings({ api }: { api: AppApi }) {
           <span>关于</span>
         </div>
         <p className="tiny">
-          清醒时光 v{data.appVersion} · 包名 com.personal.waketime
+          清醒时光单机版 v{version} · 包名 com.personal.waketime.offline
           {device
             ? ` · ${device.manufacturer} ${device.model} · Android ${device.androidRelease} (SDK ${device.sdkInt}) · WebView ${device.webViewVersion}`
             : ''}

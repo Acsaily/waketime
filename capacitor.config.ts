@@ -1,8 +1,8 @@
 import type { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
-  appId: 'com.personal.waketime',
-  appName: '清醒时光',
+  appId: 'com.personal.waketime.offline',
+  appName: '清醒时光单机版',
   webDir: 'dist',
 };
 

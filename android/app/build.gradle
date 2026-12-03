@@ -1,7 +1,8 @@
 apply plugin: 'com.android.application'
 
 // 自有签名：debug / release 都指向同一把 key，保证版本可以互相覆盖升级、数据不丢
-def keystorePropertiesFile = rootProject.file("keystore.properties")
+def signingFile = System.getenv('WAKETIME_OFFLINE_SIGNING_FILE')
+def keystorePropertiesFile = signingFile ? rootProject.file(signingFile) : rootProject.file("keystore.properties")
 def keystoreProperties = new Properties()
 if (keystorePropertiesFile.exists()) {
     keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
@@ -11,11 +12,11 @@ android {
     namespace = "com.personal.waketime"
     compileSdk = rootProject.ext.compileSdkVersion
     defaultConfig {
-        applicationId "com.personal.waketime"
+        applicationId "com.personal.waketime.offline"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 12
-        versionName "0.9.0"
+        versionCode 13
+        versionName "0.9.1"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.

@@ -38,7 +38,7 @@
 | compileSdk / targetSdk / minSdk | 36 / 36 / 24                                               |
 | Build Tools                     | 35.0.0                                                     |
 
-包名 `com.personal.waketime`，应用名「清醒时光」。HTML/JS 全部打进 APK，离线可用。
+单机版包名 `com.personal.waketime.offline`。HTML/JS 随 APK 安装，安装包不申请互联网权限。旧公开版用户先在旧 App 导出全量 JSON，再安装单机版并在「设置 → 数据」导入。核对记录后再处理旧 App。手机计时正在进行时，建议先结束当前周期后再迁移。
 
 ## 目录
 
