@@ -86,6 +86,7 @@ export interface ScreenshotInput {
   arrayBuffer(): Promise<ArrayBuffer>;
 }
 export interface RestoreFileInput {
+  readonly name?: string;
   text(): Promise<string>;
 }
 export interface FilePort {
