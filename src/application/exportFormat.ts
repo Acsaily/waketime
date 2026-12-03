@@ -147,6 +147,7 @@ export function buildBackupJson(
   cycles: Cycle[],
   settings: Settings = defaultData().settings,
   now: () => number = Date.now,
+  exportScope?: 'cycle',
 ): string {
   const categories = completeCategories(
     settings.categories,
@@ -160,6 +161,7 @@ export function buildBackupJson(
       schemaVersion: SCHEMA_VERSION,
       appVersion: APP_VERSION,
       exportedAtMs: now(),
+      ...(exportScope ? { exportScope } : {}),
       settings: { ...settings, categories },
       cycles,
       cycleSummaries: cycles.map((c) => {

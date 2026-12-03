@@ -61,6 +61,7 @@ export function Settings({ api }: { api: AppApi }) {
       const backup = await api.readRestoreFile(file);
       setResolutions({});
       setPendingRestore(backup);
+      if (backup.partial) return `读取到 ${backup.cycles.length} 个周期。局部导出只能合并恢复。`;
       return `读取到 ${backup.cycles.length} 个周期、${backup.categories.length} 个分类，请确认分类冲突并选择恢复方式`;
     });
 
@@ -365,7 +366,9 @@ export function Settings({ api }: { api: AppApi }) {
             <div className="buttons-grid restore-actions">
               <button
                 className="btn primary"
-                disabled={busy || unresolved || !pendingRestore.cycles.length}
+                disabled={
+                  busy || unresolved || pendingRestore.partial || !pendingRestore.cycles.length
+                }
                 onClick={() => applyRestore('overwrite')}
               >
                 覆盖恢复（{pendingRestore.cycles.length} 个周期）

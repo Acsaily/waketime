@@ -448,7 +448,7 @@ export function createApplication({
     if (kind === 'json') {
       await files.shareTextFile(
         dayFileName(cycle.id, 'json'),
-        buildBackupJson([cycle], data.settings, exportClock),
+        buildBackupJson([cycle], data.settings, exportClock, 'cycle'),
       );
       return `已生成 ${cycle.id} 的 JSON`;
     }
@@ -476,7 +476,7 @@ export function createApplication({
     return `已生成周期 PDF（${Math.round(res.size / 1024)} KB），正在打开分享面板…`;
   };
   const readRestoreFile = async (file: RestoreFileInput) =>
-    readRestoreBackup(JSON.parse(await file.text()), () => clock.now());
+    readRestoreBackup(JSON.parse(await file.text()), () => clock.now(), file.name);
   const screenshotUrl = (path: string) => files.screenshotUrl(path);
   const feedback = (prefs: FeedbackPrefs, kind: FeedbackKind) => feedbackPort.play(prefs, kind);
 

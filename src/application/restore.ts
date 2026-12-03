@@ -5,10 +5,12 @@ import {
 } from '../modules/classification/index';
 import { parseDataText, type AppData } from './recordCodec';
 import type { Cycle } from '../modules/time-tracking/index';
+import { dayFileName } from './exportFormat';
 
 export interface RestoreBackup {
   cycles: Cycle[];
   categories: CategoryDefinition[];
+  partial?: true;
 }
 export type RestoreMode = 'overwrite' | 'merge';
 export type CategoryResolutions = Record<string, 'local' | 'backup'>;
@@ -18,12 +20,24 @@ export interface CategoryConflict {
   backup: CategoryDefinition;
 }
 
-export function readRestoreBackup(input: unknown, now: () => number = Date.now): RestoreBackup {
+export function readRestoreBackup(
+  input: unknown,
+  now: () => number = Date.now,
+  filename?: string,
+): RestoreBackup {
   // 兼容旧的纯周期数组；有 schema 的文件必须严格按支持的版本校验。
   const raw = Array.isArray(input) ? { schemaVersion: 1, cycles: input } : input;
   const parsed = parseDataText(JSON.stringify(raw), now);
   if (!parsed) throw new Error('备份结构、分类目录或版本不兼容，没有改动任何数据');
-  return { cycles: parsed.cycles, categories: parsed.settings.categories };
+  const hasScope =
+    typeof raw === 'object' && raw !== null && ('exportRange' in raw || 'exportScope' in raw);
+  const legacySingleCycle =
+    parsed.cycles.length === 1 && filename === dayFileName(parsed.cycles[0].id, 'json');
+  return {
+    cycles: parsed.cycles,
+    categories: parsed.settings.categories,
+    ...(hasScope || legacySingleCycle ? { partial: true } : {}),
+  };
 }
 
 export function categoryConflicts(
@@ -51,6 +65,9 @@ export function buildRestoredData(
   resolutions: CategoryResolutions = {},
   protectedCycleId?: string,
 ): AppData {
+  if (mode === 'overwrite' && backup.partial) {
+    throw new Error('局部导出的记录只能合并恢复；覆盖恢复请使用全量备份');
+  }
   if (mode === 'overwrite' && !backup.cycles.length && current.cycles.length) {
     throw new Error('备份没有周期记录，只能合并分类，不能用它清空现有记录');
   }

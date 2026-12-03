@@ -749,6 +749,29 @@ describe('application coordination without React', () => {
     expect(f.calls).toHaveLength(n);
   });
 
+  it.each(['range', 'cycle', 'legacy-cycle'] as const)(
+    'rejects overwrite for %s exports and keeps other records when merged',
+    async (scope) => {
+      const f = fixture({ initial: historyData() });
+      await f.app.initialize();
+      await f.app.exportRecords('json', base);
+      const { name, text } = f.sharedFiles[0];
+      const payload = JSON.parse(text);
+      if (scope !== 'cycle') delete payload.exportScope;
+      if (scope === 'range') payload.exportRange = { by: 'wakeDate' };
+      const before = f.persisted();
+      const file = await f.app.readRestoreFile({
+        name: scope === 'legacy-cycle' ? name : 'renamed.json',
+        text: async () => JSON.stringify(payload),
+      });
+      expect(file.partial).toBe(true);
+      await expect(f.app.restore(file, 'overwrite', {})).rejects.toThrow('只能合并恢复');
+      expect(f.persisted()).toEqual(before);
+      await f.app.restore(file, 'merge', {});
+      expect(f.persisted().cycles.map((item) => item.id)).toContain('history');
+    },
+  );
+
   it('begins a same-day cycle with next unused ID and closes the prior open tail as pre-sleep', async () => {
     const d = defaultData();
     d.cycles = [cycle([], `${base}-2`), cycle([], `${base}-4`)];
@@ -1030,7 +1053,7 @@ describe('application coordination without React', () => {
       },
       {
         name: `waketime-${base}.json`,
-        text: buildBackupJson([selected], data.settings, exportClock),
+        text: buildBackupJson([selected], data.settings, exportClock, 'cycle'),
       },
       {
         name: `waketime-backup-${new Date(exportClock()).toISOString().slice(0, 10)}.json`,
@@ -1128,7 +1151,7 @@ describe('application coordination without React', () => {
       },
       {
         name: `waketime-${base}.json`,
-        text: buildBackupJson([selected], data.settings, () => now),
+        text: buildBackupJson([selected], data.settings, () => now, 'cycle'),
       },
     ]);
     expect(JSON.parse(f.sharedFiles[1].text).cycleSummaries[0].awakeMs).toBe(4 * H);
