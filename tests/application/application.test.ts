@@ -16,6 +16,7 @@ import {
   cycleIdFor,
   snapshotOf,
   splitSegments,
+  summarizeCycle,
   type Segment,
 } from '../../src/modules/time-tracking/index';
 import { createBrowserRecordStore } from '../../src/infrastructure/recordStore';
@@ -793,6 +794,92 @@ describe('application coordination without React', () => {
         segments: [{ id: 'j', endAtMs: T + H / 2, category: 'pre-sleep' }],
       },
     });
+  });
+
+  it('starts a cycle from an explicitly selected sleep onset and persists it across reload', async () => {
+    const f = fixture();
+    await f.app.initialize();
+    const wakeAtMs = T + 3 * H;
+    const sleepAtMs = T + H;
+    await f.app.beginNextCycle({ wakeAtMs, sleepDurationMs: 2 * H, sleepAtMs });
+
+    expect(f.app.getSnapshot().live).toMatchObject({
+      sleepAtMs,
+      wakeAtMs,
+      targetAtMs: sleepAtMs + 24 * H,
+    });
+    expect(f.nativeState()).toMatchObject({ sleepAtMs, wakeAtMs });
+    const started = f.persisted().cycles.find((c) => c.wakeAtMs === wakeAtMs)!;
+    expect(started).toMatchObject({
+      sleepAtMs,
+      wakeAtMs,
+      sleepDurationMs: 2 * H,
+      awakeBudgetMs: 22 * H,
+      targetAtMs: sleepAtMs + 24 * H,
+    });
+    expect(started.session!.segments[0].startAtMs).toBe(wakeAtMs);
+    expect(summarizeCycle(started, T + 4 * H).mainSleepMs).toBe(2 * H);
+    // 旧周期仍按既有生命周期封口在真实入睡时刻，不修剪其他段。
+    expect(f.persisted().cycles.find((c) => c.id === base)!.closedAtMs).toBe(sleepAtMs);
+
+    const idle: LiveState = { ...live(), status: 'idle', cycleId: '', segments: [] };
+    const reloaded = fixture({ initial: f.persisted(), active: idle });
+    await reloaded.app.initialize();
+    expect(
+      reloaded.app.getSnapshot().data.cycles.find((c) => c.wakeAtMs === wakeAtMs),
+    ).toMatchObject({ sleepAtMs, sleepDurationMs: 2 * H, awakeBudgetMs: 22 * H });
+  });
+
+  it('rejects an explicit sleep onset that is not strictly after the last recorded time', async () => {
+    const f = fixture();
+    await f.app.initialize();
+    const before = f.persisted();
+    const count = f.calls.length;
+    await expect(
+      f.app.startCycle({ wakeAtMs: T + 3 * H, sleepDurationMs: 3 * H, sleepAtMs: T }),
+    ).rejects.toThrow('已有记录的最后时间');
+    expect(f.calls.slice(count)).not.toContain('startCycle');
+    expect(f.persisted().cycles).toEqual(before.cycles);
+    expect(f.app.getSnapshot().data.cycles).toEqual(before.cycles);
+  });
+
+  it('validates explicit sleep order and duration before touching native state', async () => {
+    const f = fixture();
+    await f.app.initialize();
+    await expect(
+      f.app.startCycle({ wakeAtMs: T + 3 * H, sleepDurationMs: 0, sleepAtMs: T + 3 * H }),
+    ).rejects.toThrow('起床时间要晚于入睡时间');
+    await expect(
+      f.app.startCycle({ wakeAtMs: T + 3 * H, sleepDurationMs: 0, sleepAtMs: T + 2.5 * H }),
+    ).rejects.toThrow('睡眠时长看起来不太对');
+    await expect(
+      f.app.startCycle({ wakeAtMs: T + 3 * H, sleepDurationMs: 0, sleepAtMs: T + 3 * H - 25 * H }),
+    ).rejects.toThrow('睡眠时长看起来不太对');
+    expect(f.calls).not.toContain('startCycle');
+    expect(f.nativeState().wakeAtMs).toBe(T);
+  });
+
+  it('rejects a duration-derived onset that overlaps the last boundary before native start', async () => {
+    const f = fixture();
+    await f.app.initialize();
+    const count = f.calls.length;
+    // 反推入睡 T-H 早于当前周期开放段起点 T；不能把旧周期的清醒段压成零长度。
+    await expect(f.app.startCycle({ wakeAtMs: T + 3 * H, sleepDurationMs: 4 * H })).rejects.toThrow(
+      '已有记录的最后时间',
+    );
+    expect(f.calls.slice(count)).not.toContain('startCycle');
+    expect(f.app.getSnapshot().live!.cycleId).toBe(base);
+  });
+
+  it('fails closed for a manual onset when the pre-start refresh cannot read native state', async () => {
+    const f = fixture();
+    await f.app.initialize();
+    f.failRead();
+    const count = f.calls.length;
+    await expect(
+      f.app.beginNextCycle({ wakeAtMs: T + 12 * H, sleepDurationMs: 8 * H, sleepAtMs: T + 4 * H }),
+    ).rejects.toThrow('无法读取当前计时状态');
+    expect(f.calls.slice(count)).not.toContain('startCycle');
   });
 
   it('known baseline limitation: next cycle can proceed after failed refresh', async () => {

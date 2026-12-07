@@ -5,9 +5,13 @@ import {
   mergeAdjacentSegments,
   categoryOf,
   splitSegments,
+  validateSleepInput,
+  latestRecordedBoundary,
+  formatDateTime,
   type SegmentPatch,
   type SplitInput,
   type Segment,
+  type SleepInputError,
 } from '../modules/time-tracking/index';
 import {
   changeCategories,
@@ -39,10 +43,26 @@ import { buildPeriodExport, type DateRange, type PeriodExportKind } from './peri
 export interface NewSleepInput {
   wakeAtMs: number;
   sleepDurationMs: number;
+  /** 手动选择的入睡时刻；提供时以它为准，并用它计算 sleepDurationMs。 */
+  sleepAtMs?: number;
   score?: number | null;
   reportedTotalMs?: number | null;
   note?: string | null;
   screenshot?: ScreenshotInput | null;
+}
+
+function sleepInputErrorMessage(error: SleepInputError): string {
+  switch (error) {
+    case 'future':
+      return '起床时间不能是未来';
+    case 'order':
+      return '起床时间要晚于入睡时间';
+    case 'too-long':
+    case 'too-short':
+      return '睡眠时长看起来不太对（应在 1~24 小时之间）';
+    default:
+      return '睡眠起止时间不合法';
+  }
 }
 export interface AppSnapshot {
   data: AppData;
@@ -153,7 +173,21 @@ export function createApplication({
     queueEdit(async () => {
       requireWritable();
       if (!isNativePlatform) return;
-      const sleepAtMs = input.wakeAtMs - input.sleepDurationMs;
+      const manualSleepAtMs = input.sleepAtMs;
+      const hasManualSleep = typeof manualSleepAtMs === 'number';
+      const sleepAtMs = hasManualSleep ? manualSleepAtMs : input.wakeAtMs - input.sleepDurationMs;
+      if (hasManualSleep) {
+        const inputError = validateSleepInput({ sleepAtMs, wakeAtMs: input.wakeAtMs }, clock.now());
+        if (inputError) throw new Error(sleepInputErrorMessage(inputError));
+      }
+      // 自动推算和手动选择都要守住同一条边界：新的入睡时刻不能落进已经记录的
+      // 清醒区间，否则旧周期的开放尾段会被压成零长度并在下次清洗时丢失。
+      const boundary = latestRecordedBoundary(snapshot.data.cycles, snapshot.live?.cycleId);
+      if (Number.isFinite(sleepAtMs) && boundary !== null && sleepAtMs <= boundary) {
+        throw new Error(
+          `入睡时间不能早于或等于已有记录的最后时间（${formatDateTime(boundary)}），会和当前活动重叠。`,
+        );
+      }
       const requestedId =
         (input as NewSleepInput & { cycleId?: string }).cycleId ?? cycleIdFor(input.wakeAtMs);
       const cycleId = uniqueCycleId(requestedId, snapshot.data.cycles);
@@ -187,12 +221,17 @@ export function createApplication({
       await store.save(snapshot.data);
     });
 
-  // Baseline deliberately retains two queued operations. Refresh failure may
-  // still permit start; a notification lap interleaved before native start is
-  // not atomic with this read. A future change requires a separate contract.
+  // Baseline deliberately retains two queued operations: a notification lap
+  // interleaved before native start is not atomic with this read. A manual
+  // sleep onset additionally has to know the actual last recorded boundary, so
+  // it fails closed when the pre-start refresh cannot read native state instead
+  // of validating against a stale mirror.
   const beginNextCycle = async (input: NewSleepInput) => {
     if (!isNativePlatform) return;
-    await refreshLive();
+    const refreshed = await refreshLive();
+    if (typeof input.sleepAtMs === 'number' && refreshed === null) {
+      throw new Error('无法读取当前计时状态，请稍后重试（未开始新周期）');
+    }
     const base = cycleIdFor(input.wakeAtMs);
     const cycleId = uniqueCycleId(base, snapshot.data.cycles);
     await startCycle({ ...input, cycleId } as NewSleepInput & { cycleId: string });

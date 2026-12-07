@@ -11,7 +11,11 @@ import {
   formatDuration,
   formatHuman,
 } from '../../modules/time-tracking/index';
-import { categoryOf, summarizeCycle } from '../../modules/time-tracking/index';
+import {
+  categoryOf,
+  latestRecordedBoundary,
+  summarizeCycle,
+} from '../../modules/time-tracking/index';
 import { wakeDateOf } from '../../modules/analytics/index';
 
 export function Today({ api }: { api: AppApi }) {
@@ -151,6 +155,7 @@ export function Today({ api }: { api: AppApi }) {
           onClose={() => setSleepOpen(false)}
           onSave={onSaveSleep}
           initialWake={defaultWake.getTime()}
+          earliestSleepAtMs={latestRecordedBoundary(data.cycles)}
         />
       </div>
     );

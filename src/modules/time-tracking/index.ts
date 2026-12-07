@@ -34,4 +34,4 @@ export {
 } from './domain/segments';
 export type { SegmentSnapshot, SplitInput } from './domain/splitSegments';
 export { snapshotOf, matchesSnapshot, splitSegments } from './domain/splitSegments';
-export { sanitizeCycle, closeForNextSleep } from './domain/cycles';
+export { sanitizeCycle, closeForNextSleep, latestRecordedBoundary } from './domain/cycles';
