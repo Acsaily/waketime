@@ -5,6 +5,7 @@ import { History } from '../features/history/History';
 import { Stats } from '../features/statistics/Stats';
 import { Settings } from '../features/settings/Settings';
 import { SleepDialog, type SleepFormValue } from '../features/today/SleepDialog';
+import { latestRecordedBoundary } from '../modules/time-tracking/index';
 
 type Tab = 'today' | 'history' | 'stats' | 'settings';
 
@@ -94,6 +95,7 @@ export default function App() {
         onSave={saveNextDay}
         initialWake={nextWake}
         initialDurationMs={lastCycle?.sleepDurationMs ?? 7.5 * 3600_000}
+        earliestSleepAtMs={latestRecordedBoundary(api.data.cycles, api.live?.cycleId)}
       />
 
       <nav className="tabbar">

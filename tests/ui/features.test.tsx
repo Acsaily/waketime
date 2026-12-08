@@ -4,7 +4,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AppApi, LiveState } from '../../src/application/index';
 import { defaultData } from '../../src/application/index';
 import { Today } from '../../src/features/today/Today';
+import { SleepDialog } from '../../src/features/today/SleepDialog';
 import { Settings } from '../../src/features/settings/Settings';
+import { formatDateTime, toLocalInputValue } from '../../src/modules/time-tracking/index';
 import { cycle, H, segment, T } from '../fixtures';
 
 function deferred<T>() {
@@ -218,6 +220,137 @@ describe('feature UI and application boundary', () => {
     expect(api.startCycle).toHaveBeenLastCalledWith(
       expect.objectContaining({ sleepDurationMs: 8 * H, note: '合成睡眠备注' }),
     );
+  });
+
+  it('defaults the sleep box to the derived onset and keeps the quick path payload unchanged', async () => {
+    const { api } = fakeApi();
+    render(<Today api={{ ...api, live: null }} />);
+    fireEvent.click(screen.getByRole('button', { name: '录入昨晚的睡眠' }));
+    const dialog = screen.getByRole('dialog');
+    const wakeInput = within(dialog).getByLabelText('或者手动选起床时间') as HTMLInputElement;
+    const sleepInput = within(dialog).getByLabelText(/入睡时间/) as HTMLInputElement;
+    expect(new Date(sleepInput.value).getTime()).toBe(
+      new Date(wakeInput.value).getTime() - 7.5 * H,
+    );
+    expect(within(dialog).getByLabelText('小时')).toHaveValue('7');
+    expect(within(dialog).getByLabelText('分钟')).toHaveValue('30');
+
+    fireEvent.click(within(dialog).getByRole('button', { name: /我现在起床了/ }));
+    expect(new Date(sleepInput.value).getTime()).toBe(
+      new Date(wakeInput.value).getTime() - 7.5 * H,
+    );
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存并开始计时' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    const calls = api.startCycle.mock.calls as unknown as Array<[Record<string, unknown>]>;
+    const payload = calls.at(-1)![0];
+    expect(payload.sleepAtMs).toBeUndefined();
+    expect(payload.sleepDurationMs).toBe(7.5 * H);
+  });
+
+  it('submits a manually selected cross-midnight sleep onset with the derived duration', async () => {
+    const { api } = fakeApi();
+    render(<Today api={{ ...api, live: null }} />);
+    fireEvent.click(screen.getByRole('button', { name: '录入昨晚的睡眠' }));
+    const dialog = screen.getByRole('dialog');
+    const wakeInput = within(dialog).getByLabelText('或者手动选起床时间') as HTMLInputElement;
+    const sleepInput = within(dialog).getByLabelText(/入睡时间/) as HTMLInputElement;
+    const wakeAtMs = new Date(wakeInput.value).getTime();
+    const sleepAtMs = wakeAtMs - 8 * H - 45 * 60_000;
+    fireEvent.change(sleepInput, { target: { value: toLocalInputValue(sleepAtMs) } });
+
+    expect(within(dialog).queryByLabelText('小时')).toBeNull();
+    expect(within(dialog).getByRole('button', { name: '改为按时长推算' })).toBeVisible();
+    expect(within(dialog).getAllByText('8h45m').length).toBeGreaterThan(0);
+    expect(within(dialog).getByText(formatDateTime(sleepAtMs))).toBeVisible();
+    expect(within(dialog).getByText(formatDateTime(wakeAtMs))).toBeVisible();
+
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存并开始计时' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(api.startCycle).toHaveBeenLastCalledWith(
+      expect.objectContaining({ wakeAtMs, sleepAtMs, sleepDurationMs: 8 * H + 45 * 60_000 }),
+    );
+  });
+
+  it('rejects invalid manual sleep times and restores duration mode with one click', async () => {
+    const { api } = fakeApi();
+    render(<Today api={{ ...api, live: null }} />);
+    fireEvent.click(screen.getByRole('button', { name: '录入昨晚的睡眠' }));
+    const dialog = screen.getByRole('dialog');
+    const wakeInput = within(dialog).getByLabelText('或者手动选起床时间') as HTMLInputElement;
+    const sleepInput = within(dialog).getByLabelText(/入睡时间/) as HTMLInputElement;
+    const wakeAtMs = new Date(wakeInput.value).getTime();
+    const save = within(dialog).getByRole('button', { name: '保存并开始计时' });
+
+    fireEvent.change(sleepInput, { target: { value: toLocalInputValue(wakeAtMs) } });
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('起床时间要晚于入睡时间');
+    fireEvent.click(save);
+    expect(api.startCycle).not.toHaveBeenCalled();
+
+    fireEvent.change(sleepInput, {
+      target: { value: toLocalInputValue(wakeAtMs - 30 * 60_000) },
+    });
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('睡眠时长看起来不太对');
+
+    const sleepAtMs = wakeAtMs - 8 * H - 45 * 60_000;
+    fireEvent.change(sleepInput, { target: { value: toLocalInputValue(sleepAtMs) } });
+    fireEvent.click(within(dialog).getByRole('button', { name: '改为按时长推算' }));
+    expect(within(dialog).getByLabelText('小时')).toHaveValue('8');
+    expect(within(dialog).getByLabelText('分钟')).toHaveValue('45');
+    expect(new Date(sleepInput.value).getTime()).toBe(sleepAtMs);
+
+    fireEvent.click(save);
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    const calls = api.startCycle.mock.calls as unknown as Array<[Record<string, unknown>]>;
+    const payload = calls.at(-1)![0];
+    expect(payload.sleepAtMs).toBeUndefined();
+    expect(payload.sleepDurationMs).toBe(8 * H + 45 * 60_000);
+  });
+
+  it('next-day dialog uses the previous duration and the active-cycle boundary', async () => {
+    const onSave = vi.fn(async () => undefined);
+    render(
+      <SleepDialog
+        open
+        onClose={vi.fn()}
+        onSave={onSave}
+        initialWake={T + 8 * H}
+        initialDurationMs={9 * H}
+        earliestSleepAtMs={T + 1 * H}
+      />,
+    );
+    const dialog = screen.getByRole('dialog');
+    const sleepInput = within(dialog).getByLabelText(/入睡时间/) as HTMLInputElement;
+    // 默认沿用上一周期 9h，推算入睡 T-1h 早于活动周期边界 T+1h。
+    expect(new Date(sleepInput.value).getTime()).toBe(T - H);
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('请改短睡眠时长或手动选择入睡时间');
+
+    fireEvent.change(sleepInput, { target: { value: toLocalInputValue(T + 2 * H) } });
+    expect(within(dialog).queryByRole('alert')).toBeNull();
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存并开始计时' }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    expect(onSave).toHaveBeenCalledWith(
+      expect.objectContaining({
+        wakeAtMs: T + 8 * H,
+        sleepAtMs: T + 2 * H,
+        sleepDurationMs: 6 * H,
+      }),
+    );
+  });
+
+  it('rejects a manual sleep onset that overlaps the last recorded activity', async () => {
+    const { api } = fakeApi();
+    render(<Today api={{ ...api, live: null }} />);
+    fireEvent.click(screen.getByRole('button', { name: '录入昨晚的睡眠' }));
+    const dialog = screen.getByRole('dialog');
+    const wakeInput = within(dialog).getByLabelText('或者手动选起床时间') as HTMLInputElement;
+    const sleepInput = within(dialog).getByLabelText(/入睡时间/) as HTMLInputElement;
+    // 假数据最后一个活动时间点是开放段起点 T + 1h；默认推算值是 T + 30m，
+    // 这里选一个不同的手动值，确保触发 React 的 change。
+    fireEvent.change(wakeInput, { target: { value: toLocalInputValue(T + 8 * H) } });
+    fireEvent.change(sleepInput, { target: { value: toLocalInputValue(T + 45 * 60_000) } });
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('不能早于或等于已有记录的最后时间');
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存并开始计时' }));
+    expect(api.startCycle).not.toHaveBeenCalled();
   });
 
   it('fills editable period dates, previews records and shares the export lock', async () => {

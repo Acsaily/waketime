@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Sheet } from '../../shared/ui/Sheet';
 import {
-  deriveSleep,
   formatClock,
+  formatDateTime,
   formatHuman,
   toLocalInputValue,
   validateDuration,
@@ -11,6 +11,8 @@ import {
 export interface SleepFormValue {
   wakeAtMs: number;
   sleepDurationMs: number;
+  /** 手动选择入睡时刻时提供；不提供表示沿用原“按睡眠时长反推”的语义。 */
+  sleepAtMs?: number;
   score: number | null;
   note: string | null;
   screenshot: File | null;
@@ -24,8 +26,15 @@ const QUICK: Array<{ label: string; minutes: number }> = [
   { label: '8h', minutes: 480 },
 ];
 
+function durationErrorMessage(error: ReturnType<typeof validateDuration>): string {
+  return error === 'too-short' || error === 'too-long'
+    ? '睡眠时长看起来不太对（应在 1~24 小时之间）'
+    : '睡眠时长要大于 0';
+}
+
 /**
  * 录入只做两件事：点一下"起床"（默认现在），填昨晚睡了多久，入睡时间自动反推。
+ * 需要更准的入睡时刻时，直接改入睡框；两个时刻会一起预览并一起提交。
  * 得分不自己评：需要的话从手表截图抄，或者干脆留着以后 OCR。
  */
 export function SleepDialog({
@@ -34,6 +43,7 @@ export function SleepDialog({
   onSave,
   initialWake,
   initialDurationMs,
+  earliestSleepAtMs = null,
 }: {
   open: boolean;
   onClose: () => void;
@@ -41,10 +51,13 @@ export function SleepDialog({
   initialWake: number;
   /** 默认睡眠时长：开启第二天时沿用上一次，少改一个数 */
   initialDurationMs?: number;
+  /** 已有记录占用到的最后时间点；手动入睡必须严格晚于它。 */
+  earliestSleepAtMs?: number | null;
 }) {
   const [wake, setWake] = useState(toLocalInputValue(initialWake));
   const [hours, setHours] = useState('7');
   const [minutes, setMinutes] = useState('30');
+  const [manualSleep, setManualSleep] = useState<string | null>(null);
   const [score, setScore] = useState('');
   const [note, setNote] = useState('');
   const [screenshot, setScreenshot] = useState<File | null>(null);
@@ -60,6 +73,7 @@ export function SleepDialog({
       setWake(toLocalInputValue(initialWake));
       setHours(String(Math.floor(totalMinutes / 60)));
       setMinutes(String(totalMinutes % 60));
+      setManualSleep(null);
       setScore('');
       setNote('');
       setScreenshot(null);
@@ -86,15 +100,65 @@ export function SleepDialog({
   }, [hours, minutes]);
 
   const wakeAtMs = useMemo(() => new Date(wake).getTime(), [wake]);
-  const derived =
-    Number.isFinite(wakeAtMs) && Number.isFinite(durationMs)
-      ? deriveSleep(wakeAtMs, durationMs)
-      : null;
-  const sleepAtMs = derived ? derived.sleepAtMs : NaN;
+  const autoSleepAtMs =
+    Number.isFinite(wakeAtMs) && Number.isFinite(durationMs) && durationMs > 0
+      ? wakeAtMs - durationMs
+      : NaN;
+  const manual = manualSleep !== null;
+  const manualSleepAtMs = manual ? new Date(manualSleep).getTime() : NaN;
+  const sleepAtMs = manual ? manualSleepAtMs : autoSleepAtMs;
+  const effectiveDurationMs = manual
+    ? Number.isFinite(wakeAtMs) && Number.isFinite(manualSleepAtMs)
+      ? wakeAtMs - manualSleepAtMs
+      : NaN
+    : durationMs;
+  const sleepInputValue = manual
+    ? manualSleep
+    : Number.isFinite(autoSleepAtMs)
+      ? toLocalInputValue(autoSleepAtMs)
+      : '';
+  const wakeFuture = Number.isFinite(wakeAtMs) && wakeAtMs > Date.now() + 60_000;
+  const sleepErrorId = useId();
+
+  // 手动模式即时给出顺序和时长提示；自动和手动都要即时提示与已有记录的
+  // 重叠，否则推算值会压掉旧周期的开放尾段。自动模式的时长错误仍在提交时提示。
+  const sleepConflict = useMemo(() => {
+    if (manual) {
+      if (!Number.isFinite(manualSleepAtMs)) return '请选择有效的入睡时间';
+      if (!Number.isFinite(wakeAtMs)) return '请先点一下"我现在起床了"或选择起床时间';
+      if (manualSleepAtMs >= wakeAtMs) return '起床时间要晚于入睡时间';
+      const durationError = validateDuration(wakeAtMs - manualSleepAtMs);
+      if (durationError) return durationErrorMessage(durationError);
+    } else if (validateDuration(durationMs) !== null) {
+      return null;
+    }
+    const onset = manual ? manualSleepAtMs : autoSleepAtMs;
+    if (Number.isFinite(onset) && earliestSleepAtMs !== null && onset <= earliestSleepAtMs) {
+      return manual
+        ? `入睡时间不能早于或等于已有记录的最后时间（${formatDateTime(earliestSleepAtMs)}），会和当前活动重叠。`
+        : `推算的入睡时间（${formatDateTime(onset)}）早于已有记录的最后时间（${formatDateTime(earliestSleepAtMs)}），请改短睡眠时长或手动选择入睡时间。`;
+    }
+    return null;
+  }, [manual, manualSleepAtMs, wakeAtMs, autoSleepAtMs, durationMs, earliestSleepAtMs]);
 
   const setQuick = (m: number) => {
     setHours(String(Math.floor(m / 60)));
     setMinutes(String(m % 60));
+  };
+
+  const changeSleep = (value: string) => {
+    setManualSleep(value === '' ? null : value);
+    setError(null);
+  };
+
+  const revertToDuration = () => {
+    if (Number.isFinite(effectiveDurationMs) && effectiveDurationMs > 0) {
+      const totalMinutes = Math.round(effectiveDurationMs / 60_000);
+      setHours(String(Math.floor(totalMinutes / 60)));
+      setMinutes(String(totalMinutes % 60));
+    }
+    setManualSleep(null);
+    setError(null);
   };
 
   const submit = async () => {
@@ -108,21 +172,24 @@ export function SleepDialog({
       setError('起床时间不能是未来');
       return;
     }
-    const durErr = validateDuration(durationMs);
-    if (durErr) {
-      setError(
-        durErr === 'too-short' || durErr === 'too-long'
-          ? '睡眠时长看起来不太对（应在 1~24 小时之间）'
-          : '睡眠时长要大于 0',
-      );
-      return;
+    if (manual) {
+      // 冲突提示已经在字段下方实时显示，提交只负责不往下走。
+      if (sleepConflict) return;
+    } else {
+      const durErr = validateDuration(durationMs);
+      if (durErr) {
+        setError(durationErrorMessage(durErr));
+        return;
+      }
+      if (sleepConflict) return;
     }
     locked.current = true;
     setBusy(true);
     try {
       await onSave({
         wakeAtMs,
-        sleepDurationMs: durationMs,
+        ...(manual ? { sleepAtMs: manualSleepAtMs } : {}),
+        sleepDurationMs: manual ? wakeAtMs - manualSleepAtMs : durationMs,
         score: score.trim() === '' ? null : Number(score),
         note: note.trim() === '' ? null : note.trim(),
         screenshot,
@@ -137,6 +204,8 @@ export function SleepDialog({
     }
   };
 
+  const shownError = error ?? sleepConflict;
+
   return (
     <Sheet open={open} title="记一下昨晚的睡眠" busy={busy} onClose={onClose}>
       <fieldset className="editor-fields" disabled={busy}>
@@ -150,40 +219,87 @@ export function SleepDialog({
 
         <label className="field">
           <span>或者手动选起床时间</span>
-          <input type="datetime-local" value={wake} onChange={(e) => setWake(e.target.value)} />
+          <input
+            type="datetime-local"
+            value={wake}
+            aria-invalid={wakeFuture ? true : undefined}
+            onChange={(e) => {
+              setWake(e.target.value);
+              setError(null);
+            }}
+          />
         </label>
 
-        <div className="field">
-          <span>昨晚睡了多久</span>
-          <div className="duration-row">
-            <input
-              inputMode="numeric"
-              value={hours}
-              onChange={(e) => setHours(e.target.value.replace(/[^\d]/g, ''))}
-              aria-label="小时"
-            />
-            <span className="muted">小时</span>
-            <input
-              inputMode="numeric"
-              value={minutes}
-              onChange={(e) => setMinutes(e.target.value.replace(/[^\d]/g, ''))}
-              aria-label="分钟"
-            />
-            <span className="muted">分钟</span>
-          </div>
-          <div className="chips" style={{ marginTop: 8 }}>
-            {QUICK.map((q) => (
-              <button key={q.label} className="chip" onClick={() => setQuick(q.minutes)}>
-                {q.label}
-              </button>
-            ))}
-          </div>
-        </div>
+        <label className="field">
+          <span>入睡时间（{manual ? '手动选择' : '默认按时长推算，可直接改'}）</span>
+          <input
+            type="datetime-local"
+            value={sleepInputValue}
+            aria-invalid={sleepConflict ? true : undefined}
+            aria-describedby={!error && sleepConflict ? sleepErrorId : undefined}
+            onChange={(e) => changeSleep(e.target.value)}
+          />
+        </label>
 
-        {Number.isFinite(sleepAtMs) ? (
+        {manual ? (
+          <div className="field">
+            <span>睡眠时长（按起止时间计算）</span>
+            <p className="hint" style={{ margin: 0 }}>
+              {Number.isFinite(effectiveDurationMs) && effectiveDurationMs > 0
+                ? formatHuman(effectiveDurationMs)
+                : '—'}
+            </p>
+            <button className="link" onClick={revertToDuration}>
+              改为按时长推算
+            </button>
+          </div>
+        ) : (
+          <div className="field">
+            <span>昨晚睡了多久</span>
+            <div className="duration-row">
+              <input
+                inputMode="numeric"
+                value={hours}
+                onChange={(e) => {
+                  setHours(e.target.value.replace(/[^\d]/g, ''));
+                  setError(null);
+                }}
+                aria-label="小时"
+              />
+              <span className="muted">小时</span>
+              <input
+                inputMode="numeric"
+                value={minutes}
+                onChange={(e) => {
+                  setMinutes(e.target.value.replace(/[^\d]/g, ''));
+                  setError(null);
+                }}
+                aria-label="分钟"
+              />
+              <span className="muted">分钟</span>
+            </div>
+            <div className="chips" style={{ marginTop: 8 }}>
+              {QUICK.map((q) => (
+                <button key={q.label} className="chip" onClick={() => setQuick(q.minutes)}>
+                  {q.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {manual &&
+        Number.isFinite(sleepAtMs) &&
+        Number.isFinite(wakeAtMs) &&
+        effectiveDurationMs > 0 ? (
           <p className="hint">
-            推算：昨晚 <b>{formatClock(sleepAtMs)}</b> 睡着 → 今早 <b>{formatClock(wakeAtMs)}</b>{' '}
-            醒来（睡了 {formatHuman(durationMs)}）
+            手动：<b>{formatDateTime(sleepAtMs)}</b> 入睡 → <b>{formatDateTime(wakeAtMs)}</b>{' '}
+            起床（睡了 {formatHuman(effectiveDurationMs)}）
+          </p>
+        ) : !manual && Number.isFinite(autoSleepAtMs) ? (
+          <p className="hint">
+            推算：昨晚 <b>{formatClock(autoSleepAtMs)}</b> 睡着 → 今早{' '}
+            <b>{formatClock(wakeAtMs)}</b> 醒来（睡了 {formatHuman(durationMs)}）
           </p>
         ) : null}
 
@@ -217,9 +333,9 @@ export function SleepDialog({
           </label>
         </div>
       </fieldset>
-      {error ? (
-        <p className="error" role="alert">
-          {error}
+      {shownError ? (
+        <p className="error" role="alert" id={sleepErrorId}>
+          {shownError}
         </p>
       ) : null}
       <div className="sheet-actions">

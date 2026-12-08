@@ -1,11 +1,13 @@
 ---
-updated: 2026-11-27
-status: refactor/eng 源码及本地严格验收通过；用户确认按现有证据收尾，原生 E2E 部分通过；正式签名缺失
+updated: 2026-12-07
+status: feat/manual-sleep-start 已实现并通过本地严格门；待独立评审与待审 PR；正式签名缺失
 ---
 
 # Current status
 
 ## Stage
+
+2026-12-07 增量分支 `feat/manual-sleep-start`（基于 `origin/main` / `4d63694`）：在既有“开启第二天”对话框增加可选入睡时间。默认继续按起床时间与睡眠时长反推；用户编辑入睡框后两个时刻成为权威，手动值经应用层校验后原样进入既有原生 `startCycle` 并持久化。手动入睡必须晚于已有记录的最后时间点，冲突在写入前拒绝；原快速/自动路径保持契约。本地严格门通过（255 Vitest / 1 私人样本跳过、9 属性、26 组差分零差异、15 浏览器 E2E、36 原生 JUnit），正在等待独立评审与待审 PR；不改变 schema、版本或已发布数据。详见 [实施与验收记录](../outcomes/2026-12-07-manual-sleep-start.md)。
 
 2026-11-27 增量分支 `feat/period-export-card-spacing`（基于 `refactor/eng` / `7159ce7`）：修复统计面板零间距，历史面板保持 12px；设置新增按起床日、含首尾的日期范围预览与 TXT/PDF/JSON 导出（快捷项填充可编辑日期）；PR #2 体验反馈后改为统一导出卡片，单日按需精确选择作息周期，单周期文件口径保持，全量备份移至独立数据区。源代码、本地严格质量门及浏览器实际下载验证通过；原生 PDF 渲染/系统分享未实测。本轮等待独立 PR 评审，不改变已发布版本或 schema。详见 [增量验收记录](../outcomes/2026-11-27-period-export-card-spacing.md)。
 
@@ -80,6 +82,7 @@ v0.5.0 的自定义分类与手动补分段仍保留在基线中；v0.5.0 的「
 - [v0.8.0 实施记录：分类颜色 + 大小类层级 + 分层统计](../outcomes/2026-11-16-v080-category-hierarchy.md)
 - [v0.8.1：今日页汇总大类/细分下钻](../outcomes/2026-11-17-v081-today-summary-drilldown.md)
 - [v0.9.0：统计总览展开睡眠比例 + 分类管理折叠](../outcomes/2026-11-23-v090-stats-expand-category-collapse.md)
+- [开启第二天手动选择入睡时间](../outcomes/2026-12-07-manual-sleep-start.md)
 
 ## Adopted decisions
 
