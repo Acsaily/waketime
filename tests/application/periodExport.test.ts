@@ -15,6 +15,21 @@ function record(day: number, id: string, hour = 8, open = false): Cycle {
 }
 
 describe('period export selection', () => {
+  it('has a reportable missing date after records started, but not a future-only range', () => {
+    const records = [record(9, 'first')];
+    const missing = previewPeriod(
+      records,
+      { startDate: '2026-11-10', endDate: '2026-11-10' },
+      local(12),
+    );
+    expect(missing.cycles).toEqual([]);
+    expect(missing.hasInformation).toBe(true);
+    expect(missing.dailyCoverage[0].status).toBe('missing');
+    expect(
+      previewPeriod(records, { startDate: '2026-11-13', endDate: '2026-11-13' }, local(12))
+        .hasInformation,
+    ).toBe(false);
+  });
   it('includes both wake dates, same-day cycles and complete overnight intervals', () => {
     const now = local(12, 12);
     const records = [

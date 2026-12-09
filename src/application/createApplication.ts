@@ -700,7 +700,7 @@ export function createApplication({
     nowMs: number,
   ): Promise<string> => {
     const { data } = snapshot;
-    const output = buildPeriodExport(kind, data.cycles, data.settings, range, nowMs);
+    const output = buildPeriodExport(kind, data.cycles, data.settings, range, nowMs, data);
     if ('text' in output) {
       await files.shareTextFile(output.filename, output.text);
       return `已生成周期 ${kind.toUpperCase()}`;

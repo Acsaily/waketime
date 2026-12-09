@@ -15,7 +15,7 @@ function weekAvgSleep(week: WeekMetric): number | null {
   let total = 0;
   let count = 0;
   for (const day of week.days) {
-    if (!day) continue;
+    if (!day || day.completeSleep === false) continue;
     total += day.totalSleepMs;
     count++;
   }
@@ -78,9 +78,13 @@ export function HistoryWeekPanel({
     }, 140);
   };
 
-  const diff = previousStats ? Math.round(stats.avgSleepMs - previousStats.avgSleepMs) : null;
+  const diff =
+    previousStats && stats.avgSleepMs !== null && previousStats.avgSleepMs !== null
+      ? Math.round(stats.avgSleepMs - previousStats.avgSleepMs)
+      : null;
+  const averageLabel = stats.avgSleepMs === null ? '—' : formatHuman(stats.avgSleepMs);
   const sleepText =
-    `本周平均睡眠 ${formatHuman(stats.avgSleepMs)}` +
+    `本周平均睡眠 ${averageLabel}` +
     (diff === null
       ? ''
       : diff === 0
@@ -144,9 +148,10 @@ export function HistoryWeekPanel({
         <div className="history-hero-top">
           <div>
             <div className="history-hero-kicker">
-              {formatWeekRange(active)} · 平均总睡眠 · {stats.recordedDays} 天记录
+              {formatWeekRange(active)} · 平均总睡眠 · {stats.sleepSamples ?? stats.recordedDays}{' '}
+              天有效样本
             </div>
-            <div className="history-hero-number mono">{formatHuman(stats.avgSleepMs)}</div>
+            <div className="history-hero-number mono">{averageLabel}</div>
           </div>
           <div className="history-hero-side mono">
             平均入睡<b>{formatClockMinutes(stats.avgBedMinutes)}</b>
@@ -209,9 +214,7 @@ export function HistoryWeekPanel({
           <span className="muted small">总睡眠含补觉</span>
         </div>
         <DurationChart week={active} avgSleepMs={stats.avgSleepMs} />
-        <p className="history-chart-note">
-          虚线是本周平均 {formatHuman(stats.avgSleepMs)}；灰色短柱表示没有记录。
-        </p>
+        <p className="history-chart-note">虚线是本周平均 {averageLabel}；灰色短柱表示没有记录。</p>
       </section>
 
       <section className="history-chart-card">

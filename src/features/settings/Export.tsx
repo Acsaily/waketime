@@ -35,7 +35,7 @@ export function ExportPanel({
   let preview: ReturnType<typeof previewPeriod> | undefined;
   let invalid = '';
   try {
-    preview = previewPeriod(api.data.cycles, range, api.now);
+    preview = previewPeriod(api.data.cycles, range, api.now, api.data);
   } catch (e) {
     invalid = e instanceof Error ? e.message : String(e);
   }
@@ -51,7 +51,7 @@ export function ExportPanel({
     setSelectedId('');
     onChange();
   };
-  const disabled = busy || !count;
+  const disabled = busy || !preview?.hasInformation;
   return (
     <section className="section period-export" aria-label="导出与备份">
       <div className="section-head">
@@ -133,7 +133,9 @@ export function ExportPanel({
             </p>
           ) : !count ? (
             <p className="hint" role="status">
-              所选日期范围内没有记录
+              {preview?.hasInformation
+                ? `${preview.missingDays} 天待补录或部分记录，可导出缺失报告`
+                : '所选日期范围内没有记录'}
             </p>
           ) : null}
         </div>

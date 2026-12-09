@@ -49,6 +49,8 @@ export interface DayMetric {
   primary: Cycle;
   /** 当天所有周期的总睡眠（含补觉） */
   totalSleepMs: number;
+  /** Explicitly attributed schema-4 days may be incomplete. */
+  completeSleep?: boolean;
   /** 主睡眠入睡时刻，凌晨折算到 24h 之后（便于跨午夜比较） */
   bedMinutes: number;
   wakeMinutes: number;
@@ -90,6 +92,13 @@ export function buildDayMetrics(cycles: Cycle[], nowMs: number): Map<string, Day
       cycles: sorted,
       primary,
       totalSleepMs,
+      ...(sorted.some((c) => c.lifecycle !== undefined || c.unknownIntervals !== undefined)
+        ? {
+            completeSleep: sorted.every(
+              (c) => c.closedAtMs !== null && summaries.get(c.id)?.unknownMs === 0,
+            ),
+          }
+        : {}),
       bedMinutes,
       // 用“入睡 + 主睡眠时长”得到起床时刻，避免把午后的起床错误折回当天上午。
       wakeMinutes: bedMinutes + (primary.wakeAtMs - primary.sleepAtMs) / MINUTE_MS,
@@ -122,7 +131,8 @@ export interface DriftPoint {
 export interface WeekStats {
   week: WeekMetric;
   recordedDays: number;
-  avgSleepMs: number;
+  avgSleepMs: number | null;
+  sleepSamples?: number;
   avgBedMinutes: number;
   avgWakeMinutes: number;
   minBedMinutes: number;
@@ -171,7 +181,10 @@ export function weekStats(week: WeekMetric): WeekStats | null {
   return {
     week,
     recordedDays: recorded.length,
-    avgSleepMs: mean(recorded.map((d) => d.totalSleepMs)) ?? 0,
+    avgSleepMs: mean(recorded.filter((d) => d.completeSleep !== false).map((d) => d.totalSleepMs)),
+    ...(recorded.some((d) => d.completeSleep !== undefined)
+      ? { sleepSamples: recorded.filter((d) => d.completeSleep !== false).length }
+      : {}),
     avgBedMinutes: mean(beds) ?? minBed,
     avgWakeMinutes: mean(recorded.map((d) => d.wakeMinutes)) ?? 0,
     minBedMinutes: minBed,
@@ -230,7 +243,7 @@ export function buildMonthView(
     cells,
     recorded,
     recordedDays: recorded.length,
-    avgSleepMs: mean(recorded.map((d) => d.totalSleepMs)),
+    avgSleepMs: mean(recorded.filter((d) => d.completeSleep !== false).map((d) => d.totalSleepMs)),
     avgBedMinutes: mean(recorded.map((d) => d.bedMinutes)),
   };
 }
