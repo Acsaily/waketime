@@ -227,6 +227,18 @@ export function validateCycles(input: unknown, now: () => number = Date.now): Cy
     if (c.session != null) {
       if (!Array.isArray(c.session.segments) || !['running', 'ended'].includes(c.session.status))
         return null;
+      if (
+        c.lifecycle !== undefined ||
+        c.unknownIntervals !== undefined ||
+        c.reviewBoundary !== undefined
+      ) {
+        const ids = new Set<string>();
+        for (const s of c.session.segments) {
+          if (!s || !s.id || ids.has(s.id) || (s.endAtMs !== 0 && s.endAtMs <= s.startAtMs))
+            return null;
+          ids.add(s.id);
+        }
+      }
       for (const s of c.session.segments) {
         if (
           !s ||

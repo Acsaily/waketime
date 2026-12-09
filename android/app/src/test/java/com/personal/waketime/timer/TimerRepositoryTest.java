@@ -120,6 +120,26 @@ public class TimerRepositoryTest {
     }
 
     @Test
+    public void confirmClosedMigrationGapDoesNotDuplicateRunningTail() throws Exception {
+        FakeClock clock = new FakeClock();
+        TimerRepository repo = new TimerRepository(new MemStore(), clock);
+        long wake = clock.wall - 4 * 3_600_000L;
+        TimerState state = repo.startCycle("c", wake - 8 * 3_600_000L, wake);
+        TimerState candidate = TimerState.fromJson(state.toJson());
+        candidate.segments.get(0).startAtMs = clock.wall - 3_600_000L;
+        candidate.unknownIntervals.put(new org.json.JSONObject().put("id", "gap").put("cycleId", "c").put("startAtMs", wake).put("endAtMs", clock.wall - 3_600_000L).put("reason", "migration-gap"));
+        repo.replaceStateIfUnchanged(state.revision, candidate.toJson(), "op");
+        state = repo.finishMaintenance("op");
+        String tail = state.segments.get(0).id;
+        long limit = state.limitAtMs;
+        state = repo.confirmAwake(wake, wake + 3_600_000L, state.revision);
+        assertEquals(tail, state.openSegment().id);
+        assertEquals(2, state.segments.size());
+        assertEquals(limit, state.limitAtMs);
+        assertEquals(wake + 3_600_000L, state.unknownIntervals.getJSONObject(0).getLong("startAtMs"));
+    }
+
+    @Test
     public void missedRecordingFreezesAtActualBoundaryAndSurvivesReopen() {
         FakeClock clock = new FakeClock();
         MemStore store = new MemStore();

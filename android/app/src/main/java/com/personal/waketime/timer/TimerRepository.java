@@ -152,7 +152,8 @@ public class TimerRepository {
     public synchronized TimerState confirmAwake(long startAtMs, long endAtMs, long expectedRevision) {
         requireCertain();
         reviewIfDue();
-        if (!state.maintenanceOperationId.isEmpty() || state.revision != expectedRevision || !"needs-review".equals(state.lifecycle)) throw new IllegalStateException("待确认记录已变化");
+        if (!state.maintenanceOperationId.isEmpty() || state.revision != expectedRevision || state.cycleId.isEmpty()) throw new IllegalStateException("待确认记录已变化");
+        boolean resuming = "needs-review".equals(state.lifecycle);
         long now = clock.wallMs();
         long mono = clock.monoMs();
         if (startAtMs < state.wakeAtMs || endAtMs <= startAtMs || endAtMs > now) throw new IllegalArgumentException("确认时间不合法");
@@ -179,15 +180,17 @@ public class TimerRepository {
         known.origin = "explicit";
         known.confirmation = "confirmed";
         candidate.segments.add(known);
-        candidate.segments.add(newSegment(now, mono, TimerState.CATEGORY_UNCLASSIFIED));
+        if (resuming) {
+            candidate.segments.add(newSegment(now, mono, TimerState.CATEGORY_UNCLASSIFIED));
+            candidate.lifecycle = "active";
+            candidate.status = TimerState.STATUS_RUNNING;
+            candidate.limitAtMs = now + 43_200_000L;
+            candidate.blockedAtMs = 0L;
+            candidate.bootId = clock.bootId();
+            candidate.sessionStartedAtMs = now;
+            candidate.sessionStartedMonoMs = mono;
+        }
         candidate.segments.sort(java.util.Comparator.comparingLong(s -> s.startAtMs));
-        candidate.lifecycle = "active";
-        candidate.status = TimerState.STATUS_RUNNING;
-        candidate.limitAtMs = now + 43_200_000L;
-        candidate.blockedAtMs = 0L;
-        candidate.bootId = clock.bootId();
-        candidate.sessionStartedAtMs = now;
-        candidate.sessionStartedMonoMs = mono;
         commit(candidate, now, mono);
         return state;
     }

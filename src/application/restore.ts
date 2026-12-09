@@ -60,7 +60,7 @@ export function readRestoreBackup(
   const capturedAtMs = Number.isSafeInteger(capture) && capture! > 0 ? capture : undefined;
   if (
     modern &&
-    metadata.exportScope &&
+    metadata.exportScope !== undefined &&
     !['full', 'history', 'cycle', 'range'].includes(metadata.exportScope)
   )
     throw new Error('未知备份用途');
@@ -72,6 +72,14 @@ export function readRestoreBackup(
       !state ||
       !['idle', 'running', 'ended'].includes(state.status) ||
       !Array.isArray(state.segments) ||
+      state.segments.some((s) => 'startMonoMs' in s || 'endMonoMs' in s) ||
+      'bootId' in state ||
+      'lastMonoMs' in state ||
+      'sessionStartedMonoMs' in state ||
+      Boolean(state.maintenanceOperationId) ||
+      (state.revision !== undefined && !Number.isSafeInteger(state.revision)) ||
+      state.segments.filter((s) => s.endAtMs === 0).length !==
+        (state.status === 'running' ? 1 : 0) ||
       (state.status === 'idle' &&
         (state.cycleId !== '' || state.segments.length !== 0 || state.sessionId !== '')) ||
       (state.status !== 'idle' &&
@@ -161,16 +169,18 @@ export function buildRestoredData(
     // boundary/notes and limit projections to observed backup time.
     if (
       cycle.closedAtMs === null &&
-      backup.capturedAtMs &&
-      !backup.partial &&
-      (backup.complete || (backup.schemaVersion ?? 0) < 4)
+      (backup.partial || backup.complete || backup.schemaVersion !== undefined) &&
+      (backup.partial || backup.complete || (backup.schemaVersion ?? 0) < 4)
     ) {
       const limit = Math.min(
         ...(cycle.unknownIntervals ?? []).filter((u) => u.endAtMs === null).map((u) => u.startAtMs),
         Math.max(
           cycle.wakeAtMs,
           ...(cycle.session?.segments ?? []).map((s) => s.endAtMs || s.startAtMs),
-          Math.min(backup.capturedAtMs, cycle.reviewBoundary?.limitAtMs ?? cycle.wakeAtMs + DAY_MS),
+          Math.min(
+            backup.capturedAtMs ?? cycle.wakeAtMs,
+            cycle.reviewBoundary?.limitAtMs ?? cycle.wakeAtMs + DAY_MS,
+          ),
         ),
       );
       map.set(cycle.id, {

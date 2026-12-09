@@ -247,7 +247,32 @@ export function Today({ api }: { api: AppApi }) {
           ) : null}
         </div>
         {Boolean(totals?.unknownMs) && (
-          <p className="warn-text">待确认 {formatHuman(totals!.unknownMs)}，不计入清醒或睡眠。</p>
+          <div>
+            <p className="warn-text">待确认 {formatHuman(totals!.unknownMs)}，不计入清醒或睡眠。</p>
+            {!needsReview &&
+              live?.revision !== undefined &&
+              live.unknownIntervals
+                ?.filter((u) => u.endAtMs !== null)
+                .map((u) => (
+                  <button
+                    key={u.id}
+                    className="btn ghost block"
+                    disabled={busy}
+                    onClick={() => {
+                      if (
+                        window.confirm(
+                          `确认 ${new Date(u.startAtMs).toLocaleString()} 至 ${new Date(u.endAtMs!).toLocaleString()} 一直清醒？`,
+                        )
+                      )
+                        void perform('确认清醒', () =>
+                          api.confirmAwake(u.startAtMs, u.endAtMs!, live.revision!),
+                        );
+                    }}
+                  >
+                    确认 {formatHuman(u.endAtMs! - u.startAtMs)} 空档为清醒
+                  </button>
+                ))}
+          </div>
         )}
         <div className="stopwatch-value" key={lapPulse}>
           {formatDuration(totals?.awakeMs ?? timer?.sinceWakeMs ?? 0)}
