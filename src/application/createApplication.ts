@@ -456,6 +456,7 @@ export function createApplication({
       }
       return {
         before,
+        checkpoint: base,
         candidate,
         expectedRevision: current?.revision,
         nativeCandidate,

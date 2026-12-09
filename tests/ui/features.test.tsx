@@ -78,6 +78,7 @@ function fakeApi() {
     confirmAwake: vi.fn(async () => active),
     previewReconstruction: vi.fn(async () => ({
       before: data,
+      checkpoint: data,
       candidate: data,
       quickConfirmation: false,
       asOfMs: T,

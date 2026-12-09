@@ -6,6 +6,7 @@ import {
 import { parseDataText, type AppData } from './recordCodec';
 import {
   DAY_MS,
+  closeForNextSleep,
   type Cycle,
   type Segment,
   type UnconfirmedInterval,
@@ -356,9 +357,23 @@ export function previewRestore(
   // A local active cycle overlaps the incoming cycle's observation horizon.
   // Explicit backup selection replaces the conflicting whole cycle, not its
   // segments; the immutable checkpoint preserves the original local facts.
+  const localActive = freshest.cycles.find((c) => c.id === active);
+  const retainedLocal =
+    localActive &&
+    localActive.id !== source.id &&
+    localActive.wakeAtMs < source.sleepAtMs &&
+    (localActive.session?.segments ?? []).every(
+      (s) => (s.endAtMs || s.startAtMs) <= source.sleepAtMs,
+    )
+      ? closeForNextSleep(localActive, source.sleepAtMs, asOfMs)
+      : undefined;
   const selectedHistory = {
     ...candidate,
-    cycles: [...candidate.cycles.filter((c) => c.id !== source.id && c.id !== active), source],
+    cycles: [
+      ...candidate.cycles.filter((c) => c.id !== source.id && c.id !== active),
+      ...(retainedLocal ? [retainedLocal] : []),
+      source,
+    ],
   };
   const captured = backup.capturedAtMs;
   const lastFact = Math.max(
