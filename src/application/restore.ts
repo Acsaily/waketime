@@ -362,9 +362,8 @@ export function previewRestore(
     localActive &&
     localActive.id !== source.id &&
     localActive.wakeAtMs < source.sleepAtMs &&
-    (localActive.session?.segments ?? []).every(
-      (s) => (s.endAtMs || s.startAtMs) <= source.sleepAtMs,
-    )
+    (localActive.closedAtMs ?? asOfMs) <= source.sleepAtMs &&
+    (localActive.session?.segments ?? []).every((s) => (s.endAtMs || asOfMs) <= source.sleepAtMs)
       ? closeForNextSleep(localActive, source.sleepAtMs, asOfMs)
       : undefined;
   const selectedHistory = {

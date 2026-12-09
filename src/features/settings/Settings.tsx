@@ -517,6 +517,14 @@ export function Settings({ api }: { api: AppApi }) {
                               : {}),
                           },
                         );
+                        if (
+                          plan.expectedRevision !== resumePlan.expectedRevision ||
+                          JSON.stringify(plan.before) !== JSON.stringify(resumePlan.before)
+                        )
+                          throw new Error('预览已失效，请重新核对记录');
+                        setResumePlan(plan);
+                        if (!window.confirm('已重新核对短空档，确认保存此方案？'))
+                          return '已取消确认';
                         await api.commitRestore(plan);
                         setPendingRestore(null);
                         setResumePlan(null);

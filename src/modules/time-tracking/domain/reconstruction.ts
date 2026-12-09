@@ -188,6 +188,15 @@ export function planReconstruction(
         screenshotPath: null,
         closedAtMs: close,
         lifecycle: close === null ? 'needs-review' : 'closed',
+        ...(close === null
+          ? {
+              reviewBoundary: {
+                limitAtMs: end + 86_400_000,
+                blockedAtMs: nextUnknown.find((u) => u.endAtMs === null)?.startAtMs ?? asOfMs,
+                confirmations: [],
+              },
+            }
+          : {}),
         unknownIntervals: nextUnknown,
         session: {
           id: `${id}:session`,

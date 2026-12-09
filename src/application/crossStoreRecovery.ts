@@ -104,6 +104,29 @@ async function finishHistory(
   }
   // Both persistent gate and operation identity must still agree before releasing the gate.
   await store.save(op.candidate);
+  const verified = await store.load();
+  const canonical = (value: unknown): string =>
+    JSON.stringify(value, (_key, v: unknown) =>
+      v && typeof v === 'object' && !Array.isArray(v)
+        ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a.localeCompare(b)))
+        : v,
+    );
+  if (verified.recoveredFrom || canonical(verified.data) !== canonical(op.candidate))
+    throw new Error('历史恢复业务回读不一致');
+  if (native.status !== 'idle') {
+    const cycle = verified.data.cycles.find((c) => c.id === native.cycleId);
+    if (
+      !cycle?.session ||
+      cycle.sleepAtMs !== native.sleepAtMs ||
+      cycle.wakeAtMs !== native.wakeAtMs ||
+      cycle.session.id !== native.sessionId ||
+      cycle.session.status !== native.status ||
+      canonical(segmentFacts({ ...native, segments: cycle.session.segments })) !==
+        canonical(segmentFacts(native)) ||
+      canonical(cycle.unknownIntervals ?? []) !== canonical(native.unknownIntervals ?? [])
+    )
+      throw new Error('历史与原生恢复事实不一致');
+  }
   await api.prepare({ ...op, phase: 'history-verified' });
   const current = await timer.getState();
   if (current.maintenanceOperationId !== op.operationId || current.revision !== native.revision)

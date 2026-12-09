@@ -439,6 +439,15 @@ export function createApplication({
         unknownIntervals: c.unknownIntervals ?? [],
         reviewBoundary: c.reviewBoundary,
       });
+      if (current?.status === 'idle') {
+        const created = result.cycles.find(
+          (c) =>
+            c.closedAtMs === null &&
+            c.source === 'backfill' &&
+            !base.cycles.some((old) => old.id === c.id),
+        );
+        if (created) nativeCandidate = nativeOf(created);
+      }
       if (oldActive && JSON.stringify(oldActive) !== JSON.stringify(updatedActive)) {
         const replacement =
           result.cycles.find((c) => c.closedAtMs === null && c.wakeAtMs >= oldActive.wakeAtMs) ??
@@ -448,6 +457,12 @@ export function createApplication({
           nativeCandidate = {
             ...current,
             cycleId: '',
+            sleepAtMs: 0,
+            wakeAtMs: 0,
+            targetAtMs: 0,
+            sessionId: '',
+            sessionStartedAtMs: 0,
+            reviewBoundary: undefined,
             status: 'idle',
             segments: [],
             unknownIntervals: [],

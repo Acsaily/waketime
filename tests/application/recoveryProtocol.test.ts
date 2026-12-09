@@ -121,6 +121,14 @@ describe('recovery protocol with real file adapter', () => {
     );
     expect((await f.timer.getState()).completedOperationId).toBe(f.op.operationId);
   });
+  it('keeps the gate if normalization changes the candidate business data', async () => {
+    const f = setup();
+    f.op.candidate.cycles[0].flags = [];
+    f.op.candidate.cycles[0].closedAtMs = f.op.candidate.cycles[0].wakeAtMs + 26 * 3_600_000;
+    await expect(commitRecovery(f.open(), f.timer, f.op)).rejects.toThrow('业务回读不一致');
+    expect((await f.timer.getState()).maintenanceOperationId).toBe(f.op.operationId);
+    expect((await f.open().loadRecovery!())?.phase).toBe('prepared');
+  });
   it('retains the immutable checkpoint when the history-verified marker tears', async () => {
     const f = setup();
     f.tearMarker(true);
