@@ -197,6 +197,7 @@ export function createRecordStore(
 
   // Recovery metadata/checkpoint inside the existing RecordStore directory.
   const journal = 'waketime/recovery-operation.json';
+  const phaseMarker = 'waketime/recovery-history-verified.json';
   async function loadRecovery(): Promise<RecoveryOperation | null> {
     const raw = await readText(journal);
     if (raw === null) return null;
@@ -211,6 +212,11 @@ export function createRecordStore(
     ) {
       throw new DataCorruptError('恢复日志损坏，已停止写入', [journal]);
     }
+    const phase = await readText(phaseMarker);
+    // The prepared checkpoint is immutable until finalize. A torn phase marker
+    // cannot destroy it: replay under the still-matching native gate is safe.
+    if (phase === JSON.stringify({ operationId: op.operationId, phase: 'history-verified' }))
+      return { ...op, phase: 'history-verified' };
     return op;
   }
   async function prepareRecovery(op: RecoveryOperation): Promise<void> {
@@ -218,16 +224,28 @@ export function createRecordStore(
     const previous = await loadRecovery();
     if (previous && previous.operationId !== op.operationId)
       throw new Error('已有未完成的恢复操作');
+    if (op.phase === 'history-verified') {
+      if (!previous || previous.operationId !== op.operationId) throw new Error('恢复检查点缺失');
+      const marker = JSON.stringify({ operationId: op.operationId, phase: 'history-verified' });
+      await writeText(phaseMarker, marker);
+      if ((await readText(phaseMarker)) !== marker) throw new Error('恢复阶段校验失败');
+      return;
+    }
     const text = JSON.stringify(op);
-    await writeText(journal, text);
-    if ((await readText(journal)) !== text) throw new Error('恢复检查点校验失败');
+    if (!previous) {
+      await writeText(journal, text);
+      if ((await readText(journal)) !== text) throw new Error('恢复检查点校验失败');
+    } else if (JSON.stringify(previous) !== text) throw new Error('恢复检查点内容不一致');
   }
   async function completeRecovery(operationId: string): Promise<void> {
     const op = await loadRecovery();
     if (!op) return;
     if (op.operationId !== operationId) throw new Error('恢复日志编号不一致');
+    // Clear prepared first. Once finalized, a leftover phase marker cannot
+    // recreate an operation or authorize rewriting later normal records.
     await fs.remove(journal);
     if ((await readText(journal)) !== null) throw new Error('恢复日志清理失败');
+    if ((await readText(phaseMarker)) !== null) await fs.remove(phaseMarker);
   }
   return { load, save, loadRecovery, prepareRecovery, completeRecovery };
 }

@@ -29,12 +29,17 @@ function setup() {
   let state = idle;
   let failHistory = false;
   let failCleanup = false;
+  let tearMarker = false;
   const fs: RecordFileSystem = {
     async read(path) {
       return files.get(path) ?? null;
     },
     async write(path, text) {
       if (failHistory && path === 'waketime/data.json') throw new Error('disk failure');
+      if (tearMarker && path.includes('recovery-') && text.includes('history-verified')) {
+        files.set(path, '{');
+        throw new Error('torn marker');
+      }
       files.set(path, text);
     },
     async mkdir() {},
@@ -86,6 +91,9 @@ function setup() {
     failHistory: (v: boolean) => {
       failHistory = v;
     },
+    tearMarker: (v: boolean) => {
+      tearMarker = v;
+    },
     failCleanup: (v: boolean) => {
       failCleanup = v;
     },
@@ -108,6 +116,17 @@ describe('recovery protocol with real file adapter', () => {
     expect((await f.open().load()).data).toEqual(f.op.candidate);
     expect(await f.open().loadRecovery!()).toBeNull();
     expect((await f.timer.getState()).completedOperationId).toBe(f.op.operationId);
+  });
+  it('retains the immutable checkpoint when the history-verified marker tears', async () => {
+    const f = setup();
+    f.tearMarker(true);
+    await expect(commitRecovery(f.open(), f.timer, f.op)).rejects.toThrow('torn marker');
+    expect(await f.open().loadRecovery!()).toEqual(f.op);
+    expect((await f.timer.getState()).maintenanceOperationId).toBe(f.op.operationId);
+    f.tearMarker(false);
+    await recoverPendingOperation(f.open(), f.timer);
+    expect((await f.open().load()).data).toEqual(f.op.candidate);
+    expect(await f.open().loadRecovery!()).toBeNull();
   });
   it('never replays old history after finalize and a later write', async () => {
     const f = setup();

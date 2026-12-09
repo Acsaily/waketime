@@ -1,13 +1,13 @@
 ---
 updated: 2026-12-09
-status: feat/cycle-recovery 本地纵向实现与旧备份 MuMu 接续检查点；基于 cc2c15e；完整验收未通过，PR 授权登录待恢复
+status: feat/cycle-recovery 本地纵向实现与旧备份 MuMu 接续检查点；基于 cc2c15e；完整验收未通过，待审 PR 授权已恢复
 ---
 
 # Current status
 
 ## Stage
 
-2026-12-09 事项11实施检查点：分支已快进 `cc2c15e`（离线发布 versionCode 14）；schema4、原生24h拦截、CAS 与维护门禁、恢复预览、补录、备份及日期视图已建立纵向链路。授权 MuMu 实例2 中旧 schema3 合成备份经默认历史恢复、人工同ID接续、真实计次及冷重启验证；独立审查仍有合同缺口，通知栏焦点未知停止，GitHub执行环境授权待恢复，不能宣称完整验收或发布。见 [实现检查点和剩余合同](../outcomes/2026-12-09-cycle-recovery-implementation.md)。下方设计阶段内容保留其历史状态。
+2026-12-09 事项11实施检查点：分支已快进 `cc2c15e`（离线发布 versionCode 14）；schema4、原生24h拦截、CAS 与维护门禁、恢复预览、补录、备份及日期视图已建立纵向链路。授权 MuMu 实例2 中旧 schema3 合成备份经默认历史恢复、人工同ID接续、真实计次及冷重启验证；独立审查仍有合同缺口，通知栏焦点未知停止，GitHub执行环境登录已经恢复，不能宣称完整验收或发布。见 [实现检查点和剩余合同](../outcomes/2026-12-09-cycle-recovery-implementation.md)。下方设计阶段内容保留其历史状态。
 
 2026-12-09 新领域分支 `feat/cycle-recovery`（实际 HEAD 与本地 `origin/main` 同为 `81ec21e`，PR #1、#2、#3 已合入）：用户确认六轮 Q1–Q55 及补充护栏，作息漏记拦截、补录重建、待确认统计、schema 4 向后兼容、完整备份及设备迁移设计已落盘，**尚未实施**。最新基线已核对 PR2 `exportScope/exportRange/partial` 与 PR3 手动入睡/边界验证；原生原子维护门禁和两处存储恢复协议为实施验收前提。参见 [决策及证据边界](../outcomes/2026-12-09-cycle-recovery-domain-research.md)、[设计规格](../superpowers/specs/2026-12-09-cycle-recovery-and-migration-design.md)、[五批次计划](../superpowers/plans/2026-12-09-cycle-recovery-and-migration.md)、[ADR 0007](../adr/0007-cycle-time-attribution-and-schema4.md) 至 [0010](../adr/0010-cross-store-recovery-protocol.md)。下一步：审阅规格和计划，等待实施授权；仅文档更新，未运行新测试、未修改实现/设备或提交推送。
 
