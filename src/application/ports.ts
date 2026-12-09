@@ -115,6 +115,7 @@ export interface RecordStorePort {
   prepareRecovery?(operation: RecoveryOperation): Promise<void>;
   loadRecovery?(): Promise<RecoveryOperation | null>;
   completeRecovery?(operationId: string): Promise<void>;
+  saveCheckpoint?(operationId: string, before: AppData): Promise<void>;
 }
 
 export interface ClockPort {

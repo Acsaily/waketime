@@ -360,6 +360,8 @@ export function createApplication({
         resolutions,
         current && current.status !== 'idle' ? current.cycleId : undefined,
       );
+      if (store.saveCheckpoint && safeToWrite)
+        await store.saveCheckpoint(globalThis.crypto.randomUUID(), latest);
       await store.save(next);
       writeData(next);
       safeToWrite = true;
@@ -385,6 +387,11 @@ export function createApplication({
       if (current?.revision !== plan.expectedRevision)
         throw new Error('计时记录已变化，请重新预览');
       if (!plan.nativeCandidate) {
+        if (store.saveCheckpoint)
+          await store.saveCheckpoint(
+            globalThis.crypto.randomUUID(),
+            plan.checkpoint ?? plan.before,
+          );
         await store.save(plan.candidate);
         writeData(plan.candidate);
         return;
@@ -394,7 +401,7 @@ export function createApplication({
         const live = await commitRecovery(store, timer, {
           operationId: globalThis.crypto.randomUUID(),
           expectedRevision: plan.expectedRevision!,
-          before: plan.before,
+          before: plan.checkpoint ?? plan.before,
           candidate: plan.candidate,
           nativeCandidate: plan.nativeCandidate,
           phase: 'prepared',

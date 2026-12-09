@@ -240,9 +240,15 @@ export interface RestoreIntent {
 export interface ResumeChoice {
   cycleId: string;
   confirmGapAwake: boolean;
+  /** Choose backup facts over conflicting local facts, retaining the local checkpoint. */
+  localConflict?: 'backup';
+  /** Explicitly confirmed end of recorded facts when capture time is unavailable. */
+  knownThroughMs?: number;
 }
 export interface RestorePlan {
   before: AppData;
+  /** Includes freshest native facts, even if not mirrored before preview. */
+  checkpoint?: AppData;
   candidate: AppData;
   expectedRevision?: number;
   nativeCandidate?: LiveState;
@@ -267,6 +273,7 @@ export function previewRestore(
   const candidate = buildRestoredData(freshest, backup, intent.historyMode, resolutions, active);
   const plan: RestorePlan = {
     before,
+    checkpoint: freshest,
     candidate,
     expectedRevision: live?.revision,
     quickConfirmation: false,
@@ -318,7 +325,8 @@ export function previewRestore(
       },
     };
   }
-  if (active) throw new Error('本机还有未结束周期，请先处理本机周期再替换');
+  if (active && choice?.localConflict !== 'backup')
+    throw new Error('本机还有未结束周期，请明确确认使用备份事实替换');
   if (intent.currentMode === 'no-resume') return plan;
   if (!choice) throw new Error('请选择并确认备份周期');
   const source = backup.cycles.find((c) => c.id === choice.cycleId && c.closedAtMs === null);
@@ -327,6 +335,7 @@ export function previewRestore(
   const matching = current.cycles.find((c) => c.id === source.id);
   if (
     matching &&
+    choice.localConflict !== 'backup' &&
     !(
       matching.lifecycle === 'needs-review' &&
       matching.unknownIntervals?.some((u) => u.id === `${source.id}:not-resumed`) &&
@@ -334,20 +343,38 @@ export function previewRestore(
     )
   )
     throw new Error('本机有同 ID 周期，不能拼接不同设备记录');
+  // A local active cycle overlaps the incoming cycle's observation horizon.
+  // Explicit backup selection replaces the conflicting whole cycle, not its
+  // segments; the immutable checkpoint preserves the original local facts.
+  const selectedHistory = {
+    ...candidate,
+    cycles: [...candidate.cycles.filter((c) => c.id !== source.id && c.id !== active), source],
+  };
   const captured = backup.capturedAtMs;
   const lastFact = Math.max(
     source.wakeAtMs,
     ...source.session.segments.map((s) => s.endAtMs || s.startAtMs),
   );
-  if (captured !== undefined && (captured > asOfMs || captured < lastFact))
-    throw new Error('备份时钟异常，请核对时间');
-  const knownUntil = captured ?? lastFact;
+  if (lastFact > asOfMs) throw new Error('备份含未来事实，请校时后重试');
+  const clockUncertain = Boolean(
+    backup.timerState?.clockAnomaly ||
+    (captured !== undefined && (captured > asOfMs || captured < lastFact)),
+  );
+  if (
+    choice.knownThroughMs !== undefined &&
+    (!Number.isSafeInteger(choice.knownThroughMs) ||
+      choice.knownThroughMs < lastFact ||
+      choice.knownThroughMs > asOfMs)
+  )
+    throw new Error('人工确认边界不合法');
+  const knownUntil = choice.knownThroughMs ?? (clockUncertain ? lastFact : (captured ?? lastFact));
   const limit = source.reviewBoundary?.limitAtMs ?? source.wakeAtMs + DAY_MS;
   const gap = asOfMs - knownUntil;
   const quick = Boolean(
     backup.complete &&
+    choice.knownThroughMs === undefined &&
     backup.timerState?.status === 'running' &&
-    !backup.timerState.clockAnomaly &&
+    !clockUncertain &&
     backup.timerState.lifecycle !== 'needs-review' &&
     asOfMs < limit &&
     gap >= 0 &&
@@ -356,7 +383,7 @@ export function previewRestore(
   );
   if (choice.confirmGapAwake && !quick)
     throw new Error('此空档须保留待确认或完整补录，不能快捷确认');
-  if (asOfMs >= limit) throw new Error('备份周期已超出安全边界，请先补录作息再接续');
+  const needsReview = asOfMs >= limit || clockUncertain || source.lifecycle === 'needs-review';
   const unknown: UnconfirmedInterval[] = [...(source.unknownIntervals ?? [])]
     .map((u) => ({ ...u, endAtMs: u.endAtMs ?? knownUntil }))
     .filter((u) => u.endAtMs > u.startAtMs);
@@ -372,13 +399,13 @@ export function previewRestore(
     .map((s) => (s.endAtMs ? { ...s } : { ...s, endAtMs: Math.max(s.startAtMs, boundary) }))
     .filter((s) => s.endAtMs > s.startAtMs);
   const migrationStart = Math.max(boundary, ...unknown.map((u) => u.endAtMs ?? boundary));
-  if (migrationStart < asOfMs && !choice.confirmGapAwake)
+  if ((migrationStart < asOfMs || needsReview) && !choice.confirmGapAwake)
     unknown.push({
       id: `${source.id}:migration:${migrationStart}`,
       cycleId: source.id,
       startAtMs: migrationStart,
-      endAtMs: asOfMs,
-      reason: 'migration-gap',
+      endAtMs: needsReview ? null : asOfMs,
+      reason: clockUncertain ? 'clock-uncertain' : 'migration-gap',
     });
   if (choice.confirmGapAwake && boundary < asOfMs)
     segments.push({
@@ -392,17 +419,18 @@ export function previewRestore(
       origin: 'explicit',
       confirmation: 'confirmed',
     });
-  segments.push({
-    id: `${source.id}:resume:${asOfMs}`,
-    seq: segments.length + 1,
-    startAtMs: asOfMs,
-    endAtMs: 0,
-    source: 'app',
-    category: 'unclassified',
-    note: '',
-    origin: 'inferred',
-    confirmation: 'inferred',
-  });
+  if (!needsReview)
+    segments.push({
+      id: `${source.id}:resume:${asOfMs}`,
+      seq: segments.length + 1,
+      startAtMs: asOfMs,
+      endAtMs: 0,
+      source: 'app',
+      category: 'unclassified',
+      note: '',
+      origin: 'inferred',
+      confirmation: 'inferred',
+    });
   segments.forEach((s, index) => {
     s.seq = index + 1;
   });
@@ -411,16 +439,17 @@ export function previewRestore(
     sleepAtMs: source.sleepAtMs,
     wakeAtMs: source.wakeAtMs,
     targetAtMs: source.targetAtMs,
-    status: 'running',
+    status: needsReview ? 'ended' : 'running',
     sessionId: source.session.id,
     sessionStartedAtMs: asOfMs,
     notificationsEnabled: live.notificationsEnabled,
     clockAnomaly: false,
     segments,
-    lifecycle: 'active',
+    lifecycle: needsReview ? 'needs-review' : 'active',
     unknownIntervals: unknown,
     reviewBoundary: {
       limitAtMs: limit,
+      ...(needsReview ? { blockedAtMs: migrationStart } : {}),
       confirmations: [
         ...(source.reviewBoundary?.confirmations ?? []),
         ...(choice.confirmGapAwake && boundary < asOfMs
@@ -433,6 +462,10 @@ export function previewRestore(
     ...plan,
     quickConfirmation: quick,
     nativeCandidate,
-    candidate: applyLiveState(candidate, { ...nativeCandidate, revision: live.revision }, asOfMs),
+    candidate: applyLiveState(
+      selectedHistory,
+      { ...nativeCandidate, revision: live.revision },
+      asOfMs,
+    ),
   };
 }

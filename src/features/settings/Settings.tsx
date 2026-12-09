@@ -22,6 +22,7 @@ export function Settings({ api }: { api: AppApi }) {
   const [pendingRestore, setPendingRestore] = useState<RestoreBackup | null>(null);
   const [resolutions, setResolutions] = useState<CategoryResolutions>({});
   const [resumeId, setResumeId] = useState('');
+  const [knownThrough, setKnownThrough] = useState('');
   const [resumePlan, setResumePlan] = useState<RestorePlan | null>(null);
   const [resumeHistoryMode, setResumeHistoryMode] = useState<'merge' | 'overwrite'>('merge');
   const conflicts = pendingRestore
@@ -65,6 +66,7 @@ export function Settings({ api }: { api: AppApi }) {
       setPendingRestore(null);
       setResumePlan(null);
       setResumeId('');
+      setKnownThrough('');
       const backup = await api.readRestoreFile(file);
       setResolutions({});
       setPendingRestore(backup);
@@ -82,11 +84,29 @@ export function Settings({ api }: { api: AppApi }) {
     void perform('data', async () => {
       const count = pendingRestore.cycles.length;
       if (resumeId) {
+        const localConflict =
+          resumeId !== ':none' &&
+          ((api.live?.status !== 'idle' && Boolean(api.live?.cycleId)) ||
+            api.data.cycles.some((c) => c.id === resumeId && c.lifecycle !== 'needs-review'));
+        if (
+          localConflict &&
+          !window.confirm(
+            '本机与备份周期可能重叠。确认选用整个备份周期、将冲突的本机事实保存在恢复检查点，不拼接不同设备的段？',
+          )
+        )
+          return '已取消，保留本机记录';
         const plan = await api.previewRestore(
           pendingRestore,
           { historyMode: mode, currentMode: resumeId === ':none' ? 'no-resume' : 'resume-backup' },
           resolutions,
-          resumeId === ':none' ? undefined : { cycleId: resumeId, confirmGapAwake: false },
+          resumeId === ':none'
+            ? undefined
+            : {
+                cycleId: resumeId,
+                confirmGapAwake: false,
+                ...(knownThrough ? { knownThroughMs: new Date(knownThrough).getTime() } : {}),
+                ...(localConflict ? { localConflict: 'backup' as const } : {}),
+              },
         );
         setResumePlan(plan);
         setResumeHistoryMode(mode);
@@ -414,6 +434,24 @@ export function Settings({ api }: { api: AppApi }) {
                       </option>
                     ))}
                 </select>
+                {resumeId &&
+                  resumeId !== ':none' &&
+                  (!pendingRestore.capturedAtMs ||
+                    pendingRestore.capturedAtMs > api.now ||
+                    pendingRestore.timerState?.clockAnomaly) && (
+                    <label className="field">
+                      已知记录截止（可选，留空按最后明确事实）
+                      <input
+                        type="datetime-local"
+                        value={knownThrough}
+                        onChange={(e) => {
+                          setKnownThrough(e.target.value);
+                          setResumePlan(null);
+                        }}
+                        disabled={busy}
+                      />
+                    </label>
+                  )}
                 {resumeId && (
                   <p className="hint">
                     备份与本机之间未记录的时间保留为待确认，不会计入清醒或睡眠。
@@ -445,11 +483,17 @@ export function Settings({ api }: { api: AppApi }) {
                       setResumePlan(null);
                       return resumeId === ':none'
                         ? '已恢复历史，未接续任何周期'
-                        : '已恢复并接续备份周期';
+                        : resumePlan.nativeCandidate?.lifecycle === 'needs-review'
+                          ? '已恢复备份周期，待确认后才能继续计时'
+                          : '已恢复并接续备份周期';
                     })
                   }
                 >
-                  {resumeId === ':none' ? '确认不接续' : '保留空档未知并接续'}
+                  {resumeId === ':none'
+                    ? '确认不接续'
+                    : resumePlan.nativeCandidate?.lifecycle === 'needs-review'
+                      ? '恢复为待确认周期'
+                      : '保留空档未知并接续'}
                 </button>
                 {resumePlan.quickConfirmation && (
                   <button
@@ -462,7 +506,16 @@ export function Settings({ api }: { api: AppApi }) {
                           pendingRestore,
                           { historyMode: resumeHistoryMode, currentMode: 'resume-backup' },
                           resolutions,
-                          { cycleId: resumeId, confirmGapAwake: true },
+                          {
+                            cycleId: resumeId,
+                            confirmGapAwake: true,
+                            ...(api.live?.cycleId ||
+                            api.data.cycles.some(
+                              (c) => c.id === resumeId && c.lifecycle !== 'needs-review',
+                            )
+                              ? { localConflict: 'backup' as const }
+                              : {}),
+                          },
                         );
                         await api.commitRestore(plan);
                         setPendingRestore(null);

@@ -86,6 +86,7 @@ function setup() {
   const open = () => createRecordStore(fs, () => T);
   return {
     open,
+    files,
     op,
     timer: timer as TimerPort,
     failHistory: (v: boolean) => {
@@ -115,6 +116,9 @@ describe('recovery protocol with real file adapter', () => {
     await recoverPendingOperation(f.open(), f.timer);
     expect((await f.open().load()).data).toEqual(f.op.candidate);
     expect(await f.open().loadRecovery!()).toBeNull();
+    expect(JSON.parse(f.files.get('waketime/backups/recovery-operation-1.json')!)).toEqual(
+      f.op.before,
+    );
     expect((await f.timer.getState()).completedOperationId).toBe(f.op.operationId);
   });
   it('retains the immutable checkpoint when the history-verified marker tears', async () => {

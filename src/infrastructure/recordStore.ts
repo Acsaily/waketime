@@ -42,6 +42,12 @@ export function createBrowserRecordStore(
       if (parsed) return { data: parsed, recoveredFrom: null };
       throw new DataCorruptError('本地数据解析失败', ['localStorage']);
     },
+    async saveCheckpoint(operationId, before) {
+      const key = `${LS_KEY}.checkpoint.${operationId}`;
+      const text = JSON.stringify(before);
+      storage.setItem(key, text);
+      if (storage.getItem(key) !== text) throw new Error('恢复前记录检查点校验失败');
+    },
     save(data) {
       saveChain = saveChain
         .catch(() => undefined)
@@ -233,6 +239,7 @@ export function createRecordStore(
     }
     const text = JSON.stringify(op);
     if (!previous) {
+      await saveCheckpoint(op.operationId, op.before);
       await writeText(journal, text);
       if ((await readText(journal)) !== text) throw new Error('恢复检查点校验失败');
     } else if (JSON.stringify(previous) !== text) throw new Error('恢复检查点内容不一致');
@@ -241,11 +248,26 @@ export function createRecordStore(
     const op = await loadRecovery();
     if (!op) return;
     if (op.operationId !== operationId) throw new Error('恢复日志编号不一致');
-    // Clear prepared first. Once finalized, a leftover phase marker cannot
-    // recreate an operation or authorize rewriting later normal records.
+    // Preserve the pre-operation history (including the latest native mirror)
+    // as a verified checkpoint in the existing store. Never replace it with
+    // a later routine mirror or candidate during completion.
+    if (op.phase === 'history-verified') {
+      await saveCheckpoint(operationId, op.before);
+    }
+    // Clear prepared first; a leftover phase marker cannot recreate an operation.
     await fs.remove(journal);
     if ((await readText(journal)) !== null) throw new Error('恢复日志清理失败');
     if ((await readText(phaseMarker)) !== null) await fs.remove(phaseMarker);
   }
-  return { load, save, loadRecovery, prepareRecovery, completeRecovery };
+  async function saveCheckpoint(operationId: string, before: AppData) {
+    if (!/^[a-zA-Z0-9-]+$/.test(operationId)) throw new Error('恢复操作编号不合法');
+    await ensureDir(BACKUP_DIR);
+    const checkpoint = `${BACKUP_DIR}/recovery-${operationId}.json`;
+    const text = JSON.stringify(before);
+    const existing = await readText(checkpoint);
+    if (existing !== null && existing !== text) throw new Error('恢复检查点已存在且内容不同');
+    if (existing === null) await writeText(checkpoint, text);
+    if ((await readText(checkpoint)) !== text) throw new Error('恢复前记录检查点校验失败');
+  }
+  return { load, save, loadRecovery, prepareRecovery, completeRecovery, saveCheckpoint };
 }
