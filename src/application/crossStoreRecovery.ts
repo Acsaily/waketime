@@ -95,6 +95,8 @@ async function finishHistory(
     (candidate.reviewBoundary &&
       (native.reviewBoundary?.limitAtMs !== candidate.reviewBoundary.limitAtMs ||
         native.reviewBoundary?.blockedAtMs !== candidate.reviewBoundary.blockedAtMs ||
+        Boolean(native.reviewBoundary?.blockedDuringNap) !==
+          Boolean(candidate.reviewBoundary.blockedDuringNap) ||
         JSON.stringify(native.reviewBoundary?.confirmations) !==
           JSON.stringify(candidate.reviewBoundary.confirmations))) ||
     JSON.stringify(segmentFacts(native)) !== JSON.stringify(segmentFacts(candidate)) ||

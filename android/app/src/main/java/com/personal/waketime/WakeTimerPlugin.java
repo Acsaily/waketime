@@ -280,6 +280,7 @@ public class WakeTimerPlugin extends Plugin {
             JSObject boundary = new JSObject();
             boundary.put("limitAtMs", state.limitAtMs > 0L ? state.limitAtMs : state.wakeAtMs + 86_400_000L);
             if (state.blockedAtMs > 0L) boundary.put("blockedAtMs", state.blockedAtMs);
+            if (state.blockedDuringNap) boundary.put("blockedDuringNap", true);
             boundary.put("confirmations", state.confirmations);
             o.put("reviewBoundary", boundary);
         }

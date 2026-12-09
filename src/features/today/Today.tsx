@@ -282,6 +282,9 @@ export function Today({ api }: { api: AppApi }) {
             <div>
               <p role="status">
                 作息待确认 · 未知 {formatHuman(totals?.unknownMs ?? 0)}，普通计时已暂停。
+                {live?.reviewBoundary?.blockedDuringNap
+                  ? ' 拦截时正在补觉，请核对真实醒来时刻。'
+                  : ''}
               </p>
               <button
                 className="btn block"

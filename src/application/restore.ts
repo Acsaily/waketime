@@ -407,7 +407,11 @@ export function previewRestore(
   );
   if (choice.confirmGapAwake && !quick)
     throw new Error('此空档须保留待确认或完整补录，不能快捷确认');
-  const needsReview = asOfMs >= limit || clockUncertain || source.lifecycle === 'needs-review';
+  const needsReview =
+    asOfMs >= limit ||
+    clockUncertain ||
+    source.lifecycle === 'needs-review' ||
+    source.session.segments.some((s) => s.endAtMs === 0 && s.category === 'sleep');
   const unknown: UnconfirmedInterval[] = [...(source.unknownIntervals ?? [])]
     .map((u) => ({ ...u, endAtMs: u.endAtMs ?? knownUntil }))
     .filter((u) => u.endAtMs > u.startAtMs);
@@ -473,7 +477,15 @@ export function previewRestore(
     unknownIntervals: unknown,
     reviewBoundary: {
       limitAtMs: limit,
-      ...(needsReview ? { blockedAtMs: migrationStart } : {}),
+      ...(needsReview
+        ? {
+            blockedAtMs: migrationStart,
+            ...(source.reviewBoundary?.blockedDuringNap ||
+            source.session.segments.some((s) => s.endAtMs === 0 && s.category === 'sleep')
+              ? { blockedDuringNap: true }
+              : {}),
+          }
+        : {}),
       confirmations: [
         ...(source.reviewBoundary?.confirmations ?? []),
         ...(choice.confirmGapAwake && boundary < asOfMs

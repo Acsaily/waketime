@@ -9,6 +9,8 @@ export interface SleepBackfillInput {
   wakeAtMs: number;
   kind: 'main' | 'nap';
   metrics?: SleepMetrics;
+  /** Explicitly allow cutting this specific fact in favor of supplied sleep. */
+  resolvedSegmentIds?: string[];
 }
 
 /** Pure deterministic preview. Explicit facts are conflicts, even without a note. */
@@ -54,7 +56,7 @@ export function planReconstruction(
               `${parent.id}:reconstruction-unknown:${i}:${u.startAtMs}`,
             cycleId: parent.id,
             startAtMs: u.startAtMs,
-            endAtMs: u.endAtMs,
+            endAtMs: u.endAtMs === asOfMs && parent.closedAtMs === null ? null : u.endAtMs,
             reason:
               parent.unknownIntervals?.find(
                 (old) => old.startAtMs <= u.startAtMs && (old.endAtMs ?? asOfMs) > u.startAtMs,
@@ -74,6 +76,7 @@ export function planReconstruction(
             (s) =>
               s.startAtMs < end &&
               (s.endAtMs || asOfMs) > start &&
+              !input.resolvedSegmentIds?.includes(s.id) &&
               (categoryOf(s) === 'sleep' ||
                 (!['inferred', 'system-gap'].includes(s.origin ?? 'legacy') &&
                   s.id !== `${parent.id}:wake-gap`)),
@@ -143,7 +146,7 @@ export function planReconstruction(
         .filter((c) => c.sleepAtMs >= end)
         .sort((a, b) => a.sleepAtMs - b.sleepAtMs)[0];
       const close = parent ? parent.closedAtMs : (nextExisting?.sleepAtMs ?? null);
-      if (!parent && Math.min(close ?? asOfMs, asOfMs) > end)
+      if (!parent && (close === null || Math.min(close, asOfMs) > end))
         nextUnknown.push({
           id: `${id}:backfill-unknown`,
           cycleId: id,
@@ -153,7 +156,7 @@ export function planReconstruction(
         });
       if (close === null && parent && nextUnknown.length === 0) {
         const last = Math.max(end, ...after.map((s) => s.endAtMs || asOfMs));
-        if (last < asOfMs)
+        if (last <= asOfMs)
           nextUnknown.push({
             id: `${id}:backfill-unknown`,
             cycleId: id,

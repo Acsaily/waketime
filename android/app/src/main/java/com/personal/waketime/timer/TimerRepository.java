@@ -186,6 +186,7 @@ public class TimerRepository {
             candidate.status = TimerState.STATUS_RUNNING;
             candidate.limitAtMs = now + 43_200_000L;
             candidate.blockedAtMs = 0L;
+            candidate.blockedDuringNap = false;
             candidate.bootId = clock.bootId();
             candidate.sessionStartedAtMs = now;
             candidate.sessionStartedMonoMs = mono;

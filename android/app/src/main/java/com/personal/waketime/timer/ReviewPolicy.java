@@ -12,12 +12,16 @@ final class ReviewPolicy {
         long limit = s.limitAtMs > 0L ? s.limitAtMs : s.wakeAtMs + TimerMath.DAY_MS;
         boolean trusted = boot.equals(s.bootId) && s.lastMonoMs > 0L && mono >= s.lastMonoMs;
         long observed = trusted ? s.lastWallMs + (mono - s.lastMonoMs) : wall;
-        boolean uncertain = !trusted && s.lastWallMs > 0L && wall < s.lastWallMs;
+        // A same-boot anomaly still has a trustworthy elapsed-time anchor;
+        // freeze on the computed boundary, not on a jumped wall clock. When
+        // the anchor itself is missing or regressed, require review.
+        boolean uncertain = !trusted && s.lastWallMs > 0L && (wall < s.lastWallMs || (boot.equals(s.bootId) && mono < s.lastMonoMs));
         if (observed < limit && !uncertain) return false;
         long boundary = uncertain ? Math.max(s.wakeAtMs, s.lastWallMs) : limit;
         for (TimerState.Segment part : s.segments) {
             boundary = Math.max(boundary, part.isOpen() ? part.startAtMs : part.endAtMs);
         }
+        s.blockedDuringNap = s.isNapping();
         for (TimerState.Segment part : s.segments) {
             if (part.isOpen()) {
                 part.endAtMs = boundary;

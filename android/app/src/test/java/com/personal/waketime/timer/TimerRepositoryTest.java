@@ -140,6 +140,22 @@ public class TimerRepositoryTest {
     }
 
     @Test
+    public void reviewPreservesNapIntentAcrossReload() {
+        FakeClock clock = new FakeClock();
+        MemStore store = new MemStore();
+        TimerRepository repo = new TimerRepository(store, clock);
+        long wake = clock.wall;
+        repo.startCycle("nap-review", wake - 8 * 3_600_000L, wake);
+        clock.advance(23 * 3_600_000L);
+        repo.startNap();
+        clock.advance(2 * 3_600_000L);
+        TimerState review = repo.getState();
+        assertTrue(review.blockedDuringNap);
+        assertEquals(wake + TimerMath.DAY_MS, review.segments.get(1).endAtMs);
+        assertTrue(new TimerRepository(store, clock).getState().blockedDuringNap);
+    }
+
+    @Test
     public void missedRecordingFreezesAtActualBoundaryAndSurvivesReopen() {
         FakeClock clock = new FakeClock();
         MemStore store = new MemStore();

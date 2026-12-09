@@ -96,6 +96,7 @@ public final class TimerState {
     public String lifecycle = "active";
     public long limitAtMs;
     public long blockedAtMs;
+    public boolean blockedDuringNap;
     public JSONArray unknownIntervals = new JSONArray();
     public JSONArray confirmations = new JSONArray();
     public long revision;
@@ -168,6 +169,7 @@ public final class TimerState {
             o.put("lifecycle", lifecycle);
             o.put("limitAtMs", limitAtMs);
             o.put("blockedAtMs", blockedAtMs);
+            o.put("blockedDuringNap", blockedDuringNap);
             o.put("unknownIntervals", unknownIntervals);
             o.put("confirmations", confirmations);
             o.put("revision", revision);
@@ -206,6 +208,7 @@ public final class TimerState {
             JSONObject boundary = o.optJSONObject("reviewBoundary");
             s.limitAtMs = boundary != null ? boundary.optLong("limitAtMs") : o.optLong("limitAtMs");
             s.blockedAtMs = boundary != null ? boundary.optLong("blockedAtMs") : o.optLong("blockedAtMs");
+            s.blockedDuringNap = boundary != null ? boundary.optBoolean("blockedDuringNap") : o.optBoolean("blockedDuringNap");
             if (boundary != null && boundary.optJSONArray("confirmations") != null) s.confirmations = boundary.optJSONArray("confirmations");
             if (o.optJSONArray("unknownIntervals") != null) s.unknownIntervals = o.optJSONArray("unknownIntervals");
             if (o.optJSONArray("confirmations") != null) s.confirmations = o.optJSONArray("confirmations");

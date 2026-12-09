@@ -35,5 +35,14 @@ describe('sleep reconstruction', () => {
     );
     expect(plan.conflicts).toContain('legacy');
     expect(plan.cycles).toEqual([c]);
+    const resolved = domain.planReconstruction(
+      [c],
+      [{ sleepAtMs: T + H, wakeAtMs: T + 2 * H, kind: 'main', resolvedSegmentIds: ['legacy'] }],
+      T + 3 * H,
+    );
+    expect(resolved.conflicts).toEqual([]);
+    expect(resolved.cycles[0].session?.segments[0].endAtMs).toBe(T + H);
+    expect(resolved.cycles[1].session?.segments[0].startAtMs).toBe(T + 2 * H);
+    expect(c.session?.segments[0].endAtMs).toBe(T + 3 * H);
   });
 });

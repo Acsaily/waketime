@@ -11,6 +11,7 @@ export interface UnconfirmedInterval {
 export interface ReviewBoundary {
   limitAtMs: number;
   blockedAtMs?: number;
+  blockedDuringNap?: boolean;
   confirmations: { startAtMs: number; endAtMs: number; resumeAtMs: number }[];
 }
 

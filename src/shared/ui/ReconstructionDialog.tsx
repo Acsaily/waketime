@@ -28,10 +28,12 @@ export function ReconstructionDialog({
     null,
   );
   const [busy, setBusy] = useState(false);
+  const [confirmedSegments, setConfirmedSegments] = useState<string[]>([]);
   const [error, setError] = useState('');
   const change = (i: number, patch: Partial<(typeof rows)[number]>) => {
     setRows(rows.map((row, j) => (i === j ? { ...row, ...patch } : row)));
     setPlan(null);
+    setConfirmedSegments([]);
   };
   const perform = async (fn: () => Promise<void>) => {
     if (busy) return;
@@ -110,6 +112,7 @@ export function ReconstructionDialog({
                   sleepAtMs: new Date(row.sleep).getTime(),
                   wakeAtMs: new Date(row.wake).getTime(),
                   kind: row.kind,
+                  resolvedSegmentIds: confirmedSegments,
                 })),
               ),
             );
@@ -120,9 +123,41 @@ export function ReconstructionDialog({
       </button>
       {plan &&
         (plan.conflicts.length ? (
-          <p role="alert">
-            存在重叠或不合法的记录：{plan.conflicts.join('、')}。请调整时间后重新预览。
-          </p>
+          <div>
+            <p role="alert">
+              存在重叠或不合法的记录。请调整睡眠时间，或逐项确认用睡眠事实修正重叠段，再重新预览。
+            </p>
+            {plan.conflicts.map((id) => {
+              const segment = plan.checkpoint.cycles
+                .flatMap((c) => c.session?.segments ?? [])
+                .find((s) => s.id === id);
+              return segment ? (
+                <label key={id} className="field">
+                  <span>
+                    {new Date(segment.startAtMs).toLocaleString()} —{' '}
+                    {segment.endAtMs ? new Date(segment.endAtMs).toLocaleString() : '现在'} ·{' '}
+                    {segment.category ?? 'unclassified'} · {segment.note || '无备注'}
+                  </span>
+                  <span>
+                    <input
+                      type="checkbox"
+                      checked={confirmedSegments.includes(id)}
+                      onChange={(e) =>
+                        setConfirmedSegments(
+                          e.target.checked
+                            ? [...confirmedSegments, id]
+                            : confirmedSegments.filter((s) => s !== id),
+                        )
+                      }
+                    />{' '}
+                    确认修正重叠部分，保留原始检查点
+                  </span>
+                </label>
+              ) : (
+                <p key={id}>{id}</p>
+              );
+            })}
+          </div>
         ) : (
           <div>
             <p>
@@ -135,10 +170,23 @@ export function ReconstructionDialog({
               .map((c) => {
                 const totals = summarizeCycle(c, plan.asOfMs);
                 return (
-                  <p key={c.id}>
-                    {c.id} · 睡眠 {formatHuman(totals.totalSleepMs)} · 清醒{' '}
-                    {formatHuman(totals.awakeMs)} · 待确认 {formatHuman(totals.unknownMs)}
-                  </p>
+                  <section key={c.id} className="section">
+                    <p>
+                      {c.id} · 睡眠 {formatHuman(totals.totalSleepMs)} · 清醒{' '}
+                      {formatHuman(totals.awakeMs)} · 待确认 {formatHuman(totals.unknownMs)}
+                    </p>
+                    <p className="tiny">
+                      入睡 {new Date(c.sleepAtMs).toLocaleString()} → 起床{' '}
+                      {new Date(c.wakeAtMs).toLocaleString()}
+                    </p>
+                    {c.session?.segments.map((s) => (
+                      <p className="tiny" key={s.id}>
+                        {new Date(s.startAtMs).toLocaleString()} —{' '}
+                        {s.endAtMs ? new Date(s.endAtMs).toLocaleString() : '现在'} ·{' '}
+                        {s.category ?? 'unclassified'} · {s.note || '无备注'}
+                      </p>
+                    ))}
+                  </section>
                 );
               })}
             <button
