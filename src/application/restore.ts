@@ -7,6 +7,7 @@ import { parseDataText, type AppData } from './recordCodec';
 import {
   DAY_MS,
   closeForNextSleep,
+  validUnknownIntervals,
   type Cycle,
   type Segment,
   type UnconfirmedInterval,
@@ -73,7 +74,17 @@ export function readRestoreBackup(
       !state ||
       !['idle', 'running', 'ended'].includes(state.status) ||
       !Array.isArray(state.segments) ||
-      state.segments.some((s) => 'startMonoMs' in s || 'endMonoMs' in s) ||
+      !['active', 'needs-review', 'closed'].includes(state.lifecycle ?? 'active') ||
+      (state.status === 'running' && state.lifecycle === 'needs-review') ||
+      (state.unknownIntervals !== undefined && !validUnknownIntervals(state.unknownIntervals)) ||
+      state.segments.some(
+        (s) =>
+          !s ||
+          'startMonoMs' in s ||
+          'endMonoMs' in s ||
+          s.startAtMs > capturedAtMs ||
+          s.endAtMs > capturedAtMs,
+      ) ||
       'bootId' in state ||
       'lastMonoMs' in state ||
       'sessionStartedMonoMs' in state ||
@@ -81,6 +92,17 @@ export function readRestoreBackup(
       (state.revision !== undefined && !Number.isSafeInteger(state.revision)) ||
       state.segments.filter((s) => s.endAtMs === 0).length !==
         (state.status === 'running' ? 1 : 0) ||
+      (state.unknownIntervals ?? []).some(
+        (u) =>
+          u.cycleId !== state.cycleId ||
+          u.startAtMs > capturedAtMs ||
+          (u.endAtMs !== null && u.endAtMs > capturedAtMs) ||
+          state.segments.some(
+            (s) =>
+              s.startAtMs < (u.endAtMs ?? capturedAtMs) &&
+              (s.endAtMs || capturedAtMs) > u.startAtMs,
+          ),
+      ) ||
       (state.status === 'idle' &&
         (state.cycleId !== '' || state.segments.length !== 0 || state.sessionId !== '')) ||
       (state.status !== 'idle' &&
