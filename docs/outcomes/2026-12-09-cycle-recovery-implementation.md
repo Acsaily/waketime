@@ -39,6 +39,14 @@
 - MuMu2 `811f70d` 实际同签名升级前后原生与历史段不变；旧同ID备份默认合并保护 running，取消确认前后两个存储完全相等，明确替换后原生/历史为同 ID 三段、旧本机四段在 `recovery-<operationId>.json` 严格读回，门禁已解除。实际 `full-export.json` 用当前生产解析器验证 complete、running、历史/原生三段一致、无旧 mono；系统 Quick Share 出现后由用户退出，未操作账号。证据 `evidence/round2`。
 - MuMu2 `bab1284` 实测运行中明确确认 3h27m 未知空档：原生运行尾段 ID 不变、limit 不变、未知归零，四段；冷重启仍一周期四段。`8f3ac68` 测试包 `waketime-0.9.2-cycle-preview.1-8f3ac68-debug.apk` 已经同签名安装到实例2，前后 native 和历史四段逐字段相等，running；证据 `evidence/round3` 与 `evidence/round4`。此 APK 与最新代码检查点一致、独立测试签名/包名/versionCode15。
 
+## 独立复审与最终代码检查点
+
+`b0534d5` 独立复审仍阻断完整验收；随后 `f4ff55c` 修复短档新预览不直接覆盖旧 revision、开放本机段不按起点误判无交集、重建使用新 native 候选及边界、历史规范化业务回读与 native 事实再核验（回读内容变化时保持门禁，故障测试通过）。最新 `CI=1 PW_PORT=4200 node scripts/verify.mjs strict` exit 0：281 Vitest、1 私人样本跳过、10 属性、26 旧差分、15 E2E、40 原生 JUnit；`node scripts/differential.mjs --main-baseline` 26 组通过。日志 `strict-review2.log`、`main-differential-f4ff55c.json`。
+
+`waketime-0.9.2-cycle-preview.1-f4ff55c-debug.apk` 为此代码对应独立测试签名 APK，已同证书升级实例2并实际再次通过旧同 ID 备份人工选择，历史/native 三段、running、完成 marker 存在、门禁为空；升级前四段一致性及实际提交 UI、双存储快照见 `evidence/round5`。没有清空或覆盖正式离线包。
+
+复审剩余的关键合同：不同 ID 相交事实需要逐段处置而非仅整体选择；重建冲突交互与补录接续仍需完整验证；历史与原生所有出入参数严格等价、复杂时钟/开放补觉意图、自然日跨日覆盖、全部旧样本指标资格和来源仍有未完部分；设备通知计次与 full 最新捕获、短档/ended/partial/PDF及实际进程崩溃故障矩阵欠缺。维持 draft。
+
 ## 不可标记完整交付的事项
 
 - 同 ID 冲突整周期选择、未知/超限复原待确认路径及缺失捕获人工边界已实现。不同周期相交的逐段冲突处置（调整睡眠/段边界及保留事实）仍不足；目前整周期选择并独立保全旧事实，非重叠本机历史保留。异常时间和已暂停备份的完整现场矩阵仍缺。
