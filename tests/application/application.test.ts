@@ -318,6 +318,32 @@ function records(app: ReturnType<typeof createApplication>, id = base) {
 }
 
 describe('application coordination without React', () => {
+  it('previews backfill into idle native state with a matching open unknown boundary', async () => {
+    const f = fixture({
+      active: {
+        ...live(),
+        cycleId: '',
+        status: 'idle',
+        sleepAtMs: 0,
+        wakeAtMs: 0,
+        targetAtMs: 0,
+        sessionId: '',
+        sessionStartedAtMs: 0,
+        segments: [],
+        revision: 1,
+      },
+    });
+    await f.app.initialize();
+    const plan = await f.app.previewReconstruction([
+      { sleepAtMs: T - 8 * H, wakeAtMs: T, kind: 'main' },
+    ]);
+    expect(plan.conflicts).toEqual([]);
+    expect(plan.nativeCandidate?.lifecycle).toBe('needs-review');
+    expect(plan.nativeCandidate?.status).toBe('ended');
+    expect(plan.nativeCandidate?.reviewBoundary?.blockedAtMs).toBe(T);
+    expect(plan.nativeCandidate?.unknownIntervals).toMatchObject([{ startAtMs: T, endAtMs: null }]);
+    expect(plan.candidate.cycles[0].session?.id).toBe(plan.nativeCandidate?.sessionId);
+  });
   it('initializes only once, publishes migration then native mirror and supplies stable snapshots', async () => {
     const f = fixture();
     const prev = f.app.getSnapshot();

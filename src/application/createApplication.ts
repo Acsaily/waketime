@@ -432,11 +432,17 @@ export function createApplication({
     queueEdit(async () => {
       requireReadyAndWritable();
       const current = isNativePlatform ? await timer.getState() : null;
-      const asOfMs = clock.now();
+      const asOfMs =
+        current?.clockAnomaly && current.effectiveAtMs !== undefined
+          ? current.effectiveAtMs
+          : clock.now();
       const before = snapshot.data;
       const base = current ? applyLiveState(before, current, asOfMs) : before;
       const result = planReconstruction(base.cycles, inputs, asOfMs);
-      const candidate = { ...base, cycles: result.cycles };
+      const candidate = {
+        ...base,
+        cycles: [...result.cycles].sort((a, b) => b.wakeAtMs - a.wakeAtMs),
+      };
       const oldActive = base.cycles.find((c) => c.id === current?.cycleId);
       const updatedActive = result.cycles.find((c) => c.id === current?.cycleId);
       let nativeCandidate: LiveState | undefined;
@@ -454,8 +460,8 @@ export function createApplication({
         unknownIntervals: c.unknownIntervals ?? [],
         reviewBoundary: c.reviewBoundary,
       });
-      if (current?.status === 'idle') {
-        const created = result.cycles.find(
+      if (current?.status === 'idle' && !result.conflicts.length) {
+        const created = candidate.cycles.find(
           (c) =>
             c.closedAtMs === null &&
             c.source === 'backfill' &&
@@ -463,9 +469,13 @@ export function createApplication({
         );
         if (created) nativeCandidate = nativeOf(created);
       }
-      if (oldActive && JSON.stringify(oldActive) !== JSON.stringify(updatedActive)) {
+      if (
+        !result.conflicts.length &&
+        oldActive &&
+        JSON.stringify(oldActive) !== JSON.stringify(updatedActive)
+      ) {
         const replacement =
-          result.cycles.find((c) => c.closedAtMs === null && c.wakeAtMs >= oldActive.wakeAtMs) ??
+          candidate.cycles.find((c) => c.closedAtMs === null && c.wakeAtMs >= oldActive.wakeAtMs) ??
           updatedActive;
         if (replacement?.closedAtMs === null) nativeCandidate = nativeOf(replacement);
         else if (current)
