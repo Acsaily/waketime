@@ -92,6 +92,33 @@ describe('legacy explicit portable reconstruction', () => {
       }),
     ).toThrow('完整备份');
   });
+  it('no-resume keeps already observed local tail through confirmation time', () => {
+    const live: LiveState = {
+      ...idle,
+      cycleId: old.id,
+      sleepAtMs: old.sleepAtMs,
+      wakeAtMs: old.wakeAtMs,
+      targetAtMs: old.targetAtMs,
+      status: 'running',
+      sessionId: old.session!.id,
+      sessionStartedAtMs: T,
+      segments: old.session!.segments,
+    };
+    const local = { ...defaultData(), cycles: [old] };
+    const plan = restore.previewRestore(
+      local,
+      live,
+      backup,
+      { historyMode: 'merge', currentMode: 'no-resume' },
+      {},
+      T + 4 * H,
+    );
+    expect(plan.nativeCandidate?.status).toBe('idle');
+    expect(plan.candidate.cycles[0].unknownIntervals?.at(-1)).toMatchObject({
+      startAtMs: T + 4 * H,
+      endAtMs: null,
+    });
+  });
   it('never permits a partial export to replace native state', () => {
     expect(() =>
       restore.previewRestore(

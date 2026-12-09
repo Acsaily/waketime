@@ -277,15 +277,16 @@ export function previewRestore(
   if (active && intent.currentMode === 'no-resume') {
     const local = freshest.cycles.find((c) => c.id === active)!;
     // Retain local factual history as a non-running candidate, without asserting sleep.
-    const boundary = Math.max(
-      local.wakeAtMs,
-      ...local.session!.segments.map((s) => s.endAtMs || s.startAtMs),
+    const boundary = Math.min(
+      asOfMs,
+      local.reviewBoundary?.blockedAtMs ?? asOfMs,
+      ...(local.unknownIntervals ?? []).filter((u) => u.endAtMs === null).map((u) => u.startAtMs),
     );
     const retained: Cycle = {
       ...local,
       lifecycle: 'needs-review',
       unknownIntervals: [
-        ...(local.unknownIntervals ?? []),
+        ...(local.unknownIntervals ?? []).filter((u) => u.endAtMs !== null),
         {
           id: `${local.id}:not-resumed`,
           cycleId: local.id,
