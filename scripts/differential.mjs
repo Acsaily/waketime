@@ -100,6 +100,16 @@ function compare(a, b, approvedSchema4 = false, comparisonCapture = undefined) {
           ['.parsed', '.exports.json', '.restores[].result', '.operations[]'].includes(path)
         )
           continue;
+        if (
+          approvedSchema4 &&
+          k === 'avgSleepMs' &&
+          x[k] === 0 &&
+          y[k] === null &&
+          x.days === 0 &&
+          y.days === 0 &&
+          ['.trendSummary', '.exports.json.trendSummary'].includes(path)
+        )
+          continue;
         if (!Object.hasOwn(x, k) || !Object.hasOwn(y, k)) add(next, 'presence');
         else visit(x[k], y[k], next);
       }

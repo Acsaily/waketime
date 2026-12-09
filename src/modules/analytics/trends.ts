@@ -130,7 +130,7 @@ export function summarizeTrend(days: TrendDay[]): TrendSummary {
   const awakeSamples = days.flatMap((d) =>
     d.metricEligibility?.awakeMs != null ? [d.metricEligibility.awakeMs] : [],
   );
-  const avgSleepMs = mean(eligibleSleep) ?? (modern ? null : 0);
+  const avgSleepMs = mean(eligibleSleep);
   return {
     days: days.length,
     overrunStreak,
