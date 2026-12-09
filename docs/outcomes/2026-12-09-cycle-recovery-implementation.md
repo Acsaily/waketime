@@ -29,14 +29,21 @@
 ## 本地验证及审查
 
 - 初始基线 `verify check`：255 通过、1 私人备份跳过。第一次整体 strict 通过；后续审查修订后，独立 strict 非 UI 门通过（232 单测、1 私人样本跳过、9 属性、差分自检与 26 组基线差分、原生 JUnit）。最近完整 `CI=1 PW_PORT=4192 node scripts/verify.mjs strict` exit 0，Vitest 273 通过/1 跳过、10 属性、26 差分、15 浏览器、38 原生 JUnit；日志 `strict-metrics.log`。一次默认并行浏览器运行在 15 分钟后仍无测试输出，已停止本次专属进程；限制并行及新端口后复测通过。
-- 旧独立 `8307835` 差分，schemaVersion 3→4、零 unknownMs 及 statisticsVersion 2、已明确的备份元数据出现作为精确字段 allowlist；其他字段仍比较，基线自检不豁免。未完成第二份 `cc2c15e` 独立实现对照。
+- 旧独立 `8307835` 差分，schemaVersion 3→4、零 unknownMs 及 statisticsVersion 2、已明确的备份元数据出现作为精确字段 allowlist；其他字段仍比较，基线自检不豁免。下一轮追加 `cc2c15e` 独立实现对照，见下节。
 - 独立只读评审发现数据/时钟/事务重大缺口。已补普通 startCycle 原生 revision 及边界校验、重建有效未知裁剪、原生来源保留、非法原生对象基础拒绝、严格捕获接口和显式历史资料、更多业务字段回读、幂等 marker 取消、安全上限外拒绝直接恢复。已新增 0/300000/300001ms 及 idle 不一致 payload 用例、文件保存失败/完成之后新写入的恢复用例。仍需要如下校验与实现完备化。
+
+## 续轮证据（事项11）
+
+- `811f70d`：明确同 ID running/ended 本机冲突时整周期选择，不拼接段；前状态严格写入 RecordStore 独立检查点 (同一存储)，不接续保护及历史-only 重建/恢复写前检查点。旧捕获不足可人工给定已知截止，超限/异常恢复为 needs-review 而非直接运行。
+- `ff75105`、`bab1284`、`8f3ac68`：增加完整文件 DTO 校验、局部/无捕获开放历史候选、运行中确认独立未知空档不重启计时，趋势独立主睡眠/总睡眠/清醒样本字段；保留非重叠本机历史并使用最新原生镜像作为重建检查点。`CI=1 PW_PORT=4199 node scripts/verify.mjs strict` exit 0（280 Vitest、1 私人样本跳过、10 属性、26 旧差分、15 浏览器 E2E、40 JUnit）。独立第二基线 `git archive cc2c15e` + 独立 `npm ci --ignore-scripts`，`node scripts/differential.mjs --main-baseline` 26 组通过（日志 `main-differential-bab1284.json`），未修改旧基线。
+- MuMu2 `811f70d` 实际同签名升级前后原生与历史段不变；旧同ID备份默认合并保护 running，取消确认前后两个存储完全相等，明确替换后原生/历史为同 ID 三段、旧本机四段在 `recovery-<operationId>.json` 严格读回，门禁已解除。实际 `full-export.json` 用当前生产解析器验证 complete、running、历史/原生三段一致、无旧 mono；系统 Quick Share 出现后由用户退出，未操作账号。证据 `evidence/round2`。
+- MuMu2 `bab1284` 实测运行中明确确认 3h27m 未知空档：原生运行尾段 ID 不变、limit 不变、未知归零，四段；冷重启仍一周期四段。`8f3ac68` 测试包 `waketime-0.9.2-cycle-preview.1-8f3ac68-debug.apk` 已经同签名安装到实例2，前后 native 和历史四段逐字段相等，running；证据 `evidence/round3` 与 `evidence/round4`。此 APK 与最新代码检查点一致、独立测试签名/包名/versionCode15。
 
 ## 不可标记完整交付的事项
 
-- 现有运行或 ended 本机周期的显式替换冲突还不支持逐项决议，当前保守拒绝；旧信息不足、超限/异常候选的完整人工重建接续，以及局部/无捕获时刻开放记录的归属持久化须继续完成。
-- 全量 schema4 严格快照验证、原生 clock-uncertain 及补觉意图、普通写入失败不确定性、历史-only 重建独立可靠检查点、所有状态下确认部分未知、历史冲突细化还未满足完整合同。日志本轮追加 immutable prepared 文件与独立 history-verified 恢复元信息，在阶段标记半写故障注入下成功恢复；仍未覆盖全部矩阵。不能对生产数据使用此预览。
-- Q28 逐指标样本、无样本 null、全范围统计覆盖和来源展现未完整实现；本轮追加 schema4 明确部分记录的周/月总睡眠均值排除与缺失范围 TXT/PDF/JSON 报告（含日期覆盖），旧无明确归属字段的样本仍沿旧算法。全量审查矩阵及第二基线差分还未达到 Q55。
-- 原生测试矩阵：新版 full 最新通知计次、边界短档现场复验、已有目标活动冲突、取消、局部拒绝、物理进程崩溃故障注入与实际 PDF 渲染仍缺设备证据。通知栏焦点不明确按守卫停止。生产备份无本轮明确路径，不运行私人样本。
+- 同 ID 冲突整周期选择、未知/超限复原待确认路径及缺失捕获人工边界已实现。不同周期相交的逐段冲突处置（调整睡眠/段边界及保留事实）仍不足；目前整周期选择并独立保全旧事实，非重叠本机历史保留。异常时间和已暂停备份的完整现场矩阵仍缺。
+- 全量 schema4 已增强 DTO 校验，普通写入不确定性阻断、历史-only 检查点、运行期独立确认未知已实现。原生复杂时钟异常、冻结补觉意图、部分未知的精细确认交互、历史冲突细化及全部恢复故障阶段仍不足。已验证 immutable prepared 文件及独立 history-verified 元信息、标记半写故障恢复；未做真实进程故障注入完整矩阵。不能对生产数据使用此预览。
+- Q28 现代明确归属记录已具独立趋势资格、无有效样本 null 及样本数；全范围统计覆盖、有效起卧样本筛选、旧无明确归属字段的完整资格迁移、来源展现仍未完成。第二独立基线已跑通现有26组通用查询差分，但 PR2/PR3 的额外专项独立对照及全量审查矩阵仍未达到 Q55。
+- 原生测试矩阵：新版 full 已真实生成读回，已有目标 running 同ID冲突与取消已真实验证；最新通知计次、边界短档现场复验、ended 冲突、局部拒绝、物理进程崩溃故障注入与实际 PDF 渲染仍缺设备证据。通知栏焦点不明确按守卫停止。生产备份无本轮明确路径，不运行私人样本。
 - GitHub CLI 初次报 keyring token invalid；19:39 正常复核已恢复，监督明确恢复待审 PR 写入授权。[Draft PR #5](https://github.com/Acsaily/waketime/pull/5) 已创建，不合并、不发布。
 - 最新代码检查点 `2bc02a8`：保留 no-resume 的实际观察尾段、普通 SharedPreferences 不确定提交阻断后续写入并回归、跨 boot 回拨检测、原生替换 DTO 边界验证、稳定镜像字段比较及不主动封口未确认历史。`CI=1 PW_PORT=4195 node scripts/verify.mjs strict` exit 0（275 Vitest、1 私人样本跳过、10 属性、26 差分、15 E2E、39 JUnit），日志 `strict-2bc02a8.log`。对应可安装测试 APK `waketime-0.9.2-cycle-preview.1-2bc02a8-debug.apk`，此代码检查点经构建及证书核验，设备版本仍为此前通过旧数据主链路的构建。
