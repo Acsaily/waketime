@@ -397,12 +397,13 @@ export function Settings({ api }: { api: AppApi }) {
                   aria-label={`分类冲突${conflict.id}`}
                   disabled={busy}
                   value={resolutions[conflict.id] ?? ''}
-                  onChange={(e) =>
+                  onChange={(e) => {
                     setResolutions({
                       ...resolutions,
                       [conflict.id]: e.target.value as 'local' | 'backup',
-                    })
-                  }
+                    });
+                    setResumePlan(null);
+                  }}
                 >
                   <option value="">请选择（会影响这个分类的全部历史显示）</option>
                   <option value="local">
@@ -416,6 +417,13 @@ export function Settings({ api }: { api: AppApi }) {
             ))}
             {!pendingRestore.partial && isNativePlatform ? (
               <div className="field">
+                {api.live?.cycleId && api.live.status !== 'idle' && (
+                  <p className="hint">
+                    本机：{api.live.cycleId} · 起床 {new Date(api.live.wakeAtMs).toLocaleString()} ·{' '}
+                    {api.live.status === 'running' ? '计时中' : '计时暂停'} ·{' '}
+                    {api.live.segments.length} 段
+                  </p>
+                )}
                 <label>接续备份周期（需明确确认）</label>
                 <select
                   aria-label="接续备份周期"
@@ -435,6 +443,7 @@ export function Settings({ api }: { api: AppApi }) {
                     .map((c) => (
                       <option key={c.id} value={c.id}>
                         {c.id} · 起床 {new Date(c.wakeAtMs).toLocaleString()} ·{' '}
+                        {c.session?.status === 'running' ? '备份时运行' : '备份时暂停'} ·{' '}
                         {c.session?.segments.length} 段
                       </option>
                     ))}
