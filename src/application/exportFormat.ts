@@ -137,7 +137,8 @@ export function buildDayTxt(
         ' / 提前 ' +
         formatSigned(s.totalShrinkMs) +
         ' / 平均睡眠 ' +
-        formatHuman(s.avgSleepMs),
+        (s.avgSleepMs === null ? '—' : formatHuman(s.avgSleepMs)) +
+        (s.sleepSamples !== undefined ? `（${s.sleepSamples} 个有效样本）` : ''),
     );
   }
   lines.push('');

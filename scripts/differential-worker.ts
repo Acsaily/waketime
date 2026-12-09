@@ -46,7 +46,9 @@ globalThis.Date = new Proxy(RealDate, {
 const a =
   process.argv[2] === 'baseline'
     ? await import('./differential-baseline.ts')
-    : await import('./differential-candidate.ts');
+    : process.argv[2] === 'main-baseline'
+      ? await import('./differential-main.ts')
+      : await import('./differential-candidate.ts');
 const now: number = request.nowMs;
 function outcome<T>(fn: () => T) {
   try {

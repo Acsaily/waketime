@@ -13,6 +13,11 @@ export interface TrendDay {
   /** 与上一天的睡眠时长差：正=睡多了 */
   durationDeltaMs: number | null;
   targetAtMs: number;
+  metricEligibility?: {
+    mainSleepMs: number | null;
+    totalSleepMs: number | null;
+    awakeMs: number | null;
+  };
 }
 
 export interface TrendSummary {
@@ -26,7 +31,12 @@ export interface TrendSummary {
   /** 累计缩减（只把负的 drift 相加，返回负数） */
   totalShrinkMs: number;
   /** 平均睡眠时长 */
-  avgSleepMs: number;
+  avgSleepMs: number | null;
+  avgMainSleepMs?: number | null;
+  avgAwakeMs?: number | null;
+  sleepSamples?: number;
+  mainSleepSamples?: number;
+  awakeSamples?: number;
   /** 平均入睡时刻（分钟，0~1439，以入睡当天的 00:00 起算；可能 > 1440 表示凌晨） */
   avgSleepMinutes: number | null;
   /** 平均起床时刻（分钟，0~1439） */
@@ -59,12 +69,24 @@ export function buildTrend(cycles: Cycle[], nowMs = Date.now()): TrendDay[] {
   return sorted.map((c, i) => {
     const next = sorted[i + 1];
     const prev = sorted[i - 1];
+    const totals = summarizeCycle(c, nowMs);
+    const mainValid = totals.mainSleepMs >= 3_600_000 && totals.mainSleepMs <= DAY;
+    const complete = c.closedAtMs !== null && totals.unknownMs === 0;
     return {
       id: c.id,
       wakeDate: wakeDateOf(c.wakeAtMs),
       sleepAtMs: c.sleepAtMs,
       wakeAtMs: c.wakeAtMs,
-      sleepDurationMs: summarizeCycle(c, nowMs).totalSleepMs,
+      sleepDurationMs: totals.totalSleepMs,
+      ...(c.lifecycle !== undefined || c.unknownIntervals !== undefined
+        ? {
+            metricEligibility: {
+              mainSleepMs: mainValid ? totals.mainSleepMs : null,
+              totalSleepMs: complete && mainValid ? totals.totalSleepMs : null,
+              awakeMs: complete ? totals.awakeMs : null,
+            },
+          }
+        : {}),
       targetAtMs: c.targetAtMs,
       driftMs: next ? next.sleepAtMs - c.targetAtMs : null,
       durationDeltaMs: prev
@@ -92,9 +114,23 @@ export function summarizeTrend(days: TrendDay[]): TrendSummary {
   }
   const totalOverrunMs = withDrift.reduce((acc, d) => acc + Math.max(0, d.driftMs as number), 0);
   const totalShrinkMs = withDrift.reduce((acc, d) => acc + Math.min(0, d.driftMs as number), 0);
-  const avgSleepMs = days.length
-    ? days.reduce((a, d) => a + d.sleepDurationMs, 0) / days.length
-    : 0;
+  const modern = days.some((d) => d.metricEligibility);
+  const mean = (v: number[]) => (v.length ? v.reduce((a, b) => a + b, 0) / v.length : null);
+  const eligibleSleep = days.flatMap((d) =>
+    d.metricEligibility
+      ? d.metricEligibility.totalSleepMs === null
+        ? []
+        : [d.metricEligibility.totalSleepMs]
+      : [d.sleepDurationMs],
+  );
+  const mainSamples = days.flatMap((d) => {
+    const n = d.metricEligibility ? d.metricEligibility.mainSleepMs : d.wakeAtMs - d.sleepAtMs;
+    return n !== null && n >= 3_600_000 && n <= DAY ? [n] : [];
+  });
+  const awakeSamples = days.flatMap((d) =>
+    d.metricEligibility?.awakeMs != null ? [d.metricEligibility.awakeMs] : [],
+  );
+  const avgSleepMs = mean(eligibleSleep) ?? (modern ? null : 0);
   return {
     days: days.length,
     overrunStreak,
@@ -102,6 +138,15 @@ export function summarizeTrend(days: TrendDay[]): TrendSummary {
     totalOverrunMs,
     totalShrinkMs,
     avgSleepMs,
+    ...(modern
+      ? {
+          avgMainSleepMs: mean(mainSamples),
+          avgAwakeMs: mean(awakeSamples),
+          sleepSamples: eligibleSleep.length,
+          mainSleepSamples: mainSamples.length,
+          awakeSamples: awakeSamples.length,
+        }
+      : {}),
     avgSleepMinutes: days.length
       ? days.reduce((a, d) => a + clockMinutesLateNight(d.sleepAtMs), 0) / days.length
       : null,

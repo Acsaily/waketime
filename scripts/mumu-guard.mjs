@@ -81,7 +81,7 @@ const SAFE_SERIAL = /^[A-Za-z0-9_.:-]+$/;
 const SAFE_ACTIVITY = /^[A-Za-z][A-Za-z0-9_.]*\/\.?[A-Za-z][A-Za-z0-9_.]*$/;
 const SAFE_REMOTE_DUMP = /^\/data\/local\/tmp\/waketime-mumu-[a-z0-9-]+\.xml$/;
 const SAFE_RUN_AS_PATH =
-  /^(?:files\/waketime\/(?:data\.json|data\.prev\.json|data\.tmp\.json|backups\/data-\d{8}-\d{6}\.json)|files\/sleep-shots\/[A-Za-z0-9._-]+\.(?:jpg|png)|shared_prefs\/waketime_timer\.xml|cache\/exports\/[A-Za-z0-9._-]+\.(?:json|txt|pdf))$/;
+  /^(?:files\/waketime\/(?:data\.json|data\.prev\.json|data\.tmp\.json|backups\/(?:data-\d{8}-\d{6}|recovery-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})\.json)|files\/sleep-shots\/[A-Za-z0-9._-]+\.(?:jpg|png)|shared_prefs\/waketime_timer\.xml|cache\/exports\/[A-Za-z0-9._-]+\.(?:json|txt|pdf))$/;
 const SAFE_KEYEVENT = new Set([
   'BACK',
   'ENTER',

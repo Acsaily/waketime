@@ -358,6 +358,8 @@ function syntheticCases() {
 
 function main() {
   const argv = process.argv.slice(2);
+  const latestMain = argv.length === 1 && argv[0] === '--main-baseline';
+  if (latestMain) argv.length = 0;
   if (argv.length === 1 && argv[0] === '--self-test') return selfTest();
   const options = {};
   for (let i = 0; i < argv.length; i += 2) {
@@ -406,7 +408,7 @@ function main() {
   const results = [];
   for (const item of work)
     for (const zone of item.onlyZone ? [item.onlyZone] : zones.slice(0, 2)) {
-      const old = execute('baseline', item.text, zone, item.now),
+      const old = execute(latestMain ? 'main-baseline' : 'baseline', item.text, zone, item.now),
         candidate = execute('candidate', item.text, zone, item.now);
       let inputCapture;
       try {

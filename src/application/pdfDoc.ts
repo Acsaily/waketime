@@ -94,7 +94,7 @@ export function buildPdfBlocks(
     }
     blocks.push({
       kind: 'para',
-      text: `累计：超时 ${formatSigned(s.totalOverrunMs)}，提前 ${formatSigned(s.totalShrinkMs)}，平均睡眠 ${formatHuman(s.avgSleepMs)}`,
+      text: `累计：超时 ${formatSigned(s.totalOverrunMs)}，提前 ${formatSigned(s.totalShrinkMs)}，平均睡眠 ${s.avgSleepMs === null ? '—' : formatHuman(s.avgSleepMs)}${s.sleepSamples !== undefined ? `（${s.sleepSamples} 个有效样本）` : ''}`,
     });
   }
 
