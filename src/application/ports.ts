@@ -21,6 +21,9 @@ export interface LiveState {
   sessionStartedAtMs: number;
   notificationsEnabled: boolean;
   clockAnomaly: boolean;
+  /** Native sampled effective wall timeline, not a portable clock anchor. */
+  effectiveAtMs?: number;
+  observedAtMs?: number;
   segments: TimerSegment[];
   lifecycle?: Cycle['lifecycle'];
   reviewBoundary?: ReviewBoundary;

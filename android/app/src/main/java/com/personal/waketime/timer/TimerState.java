@@ -92,6 +92,14 @@ public final class TimerState {
     public boolean clockAnomaly = false;
     public long lastWallMs;
     public long lastMonoMs;
+    // Wall time is the clock sample used to detect a jump. The timeline anchor
+    // is elapsed-time based on the same boot and must not be reset by that jump.
+    public long lastTimelineMs;
+    // Read-only live projection; never persisted or included in portable state.
+    long observedWallMs;
+    long observedTimelineMs;
+    public long observedTimelineMs() { return observedTimelineMs; }
+    public long observedWallMs() { return observedWallMs; }
     public final List<Segment> segments = new ArrayList<>();
     public String lifecycle = "active";
     public long limitAtMs;
@@ -188,6 +196,7 @@ public final class TimerState {
             o.put("clockAnomaly", clockAnomaly);
             o.put("lastWallMs", lastWallMs);
             o.put("lastMonoMs", lastMonoMs);
+            o.put("lastTimelineMs", lastTimelineMs);
             JSONArray arr = new JSONArray();
             for (Segment s : segments) arr.put(s.toJson());
             o.put("segments", arr);
@@ -228,6 +237,7 @@ public final class TimerState {
             s.clockAnomaly = o.optBoolean("clockAnomaly", false);
             s.lastWallMs = o.optLong("lastWallMs", 0L);
             s.lastMonoMs = o.optLong("lastMonoMs", 0L);
+            s.lastTimelineMs = o.optLong("lastTimelineMs", 0L);
             JSONArray arr = o.optJSONArray("segments");
             if (arr != null) {
                 for (int i = 0; i < arr.length(); i++) {

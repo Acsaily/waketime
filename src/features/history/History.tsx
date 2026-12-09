@@ -35,6 +35,9 @@ export function History({ api }: { api: AppApi }) {
         live?.cycleId === c.id && live.status !== 'idle'
           ? {
               ...c,
+              lifecycle: live.lifecycle ?? c.lifecycle,
+              unknownIntervals: live.unknownIntervals ?? c.unknownIntervals,
+              reviewBoundary: live.reviewBoundary ?? c.reviewBoundary,
               session: {
                 id: live.sessionId,
                 status: live.status,
@@ -47,7 +50,7 @@ export function History({ api }: { api: AppApi }) {
     [data.cycles, live],
   );
 
-  const days = useMemo(() => buildDayMetrics(cycles, nowMinute), [cycles, nowMinute]);
+  const days = useMemo(() => buildDayMetrics(cycles, nowMinute, data), [cycles, nowMinute, data]);
   const weeks = useMemo(() => buildWeeks(days), [days]);
   const months = useMemo(() => monthsWithRecords(days), [days]);
 
@@ -59,7 +62,7 @@ export function History({ api }: { api: AppApi }) {
     return best;
   }, [days]);
 
-  const [panel, setPanel] = useState<Panel>('week');
+  const [panel, setPanel] = useState<Panel>(() => (cycles.length ? 'week' : 'days'));
   const [slide, setSlide] = useState<'left' | 'right'>('right');
   const [weekKey, setWeekKey] = useState<string | null>(null);
   const [monthSel, setMonthSel] = useState<{ year: number; month: number } | null>(null);
@@ -81,9 +84,27 @@ export function History({ api }: { api: AppApi }) {
     () => buildMonthView(days, activeMonth.year, activeMonth.month, nowMinute),
     [days, activeMonth.year, activeMonth.month, nowMinute],
   );
+  const monthRecords = useMemo(
+    () =>
+      buildDailyRecords(
+        cycles,
+        data.unknownIntervals ?? [],
+        data.dayResolutions ?? [],
+        {
+          startDate: monthView.cells.find((cell) => cell !== null)!.dateKey,
+          endDate: monthView.cells.filter((cell) => cell !== null).at(-1)!.dateKey,
+        },
+        nowMinute,
+      ),
+    [cycles, data, monthView, nowMinute],
+  );
   const defaultSelectedKey = monthView.recorded.length
     ? monthView.recorded[monthView.recorded.length - 1].dateKey
-    : (monthView.cells.find((cell) => cell !== null)?.dateKey ?? null);
+    : (monthRecords.find(
+        (r) => r.status === 'today-entry' || r.status === 'partial' || r.status === 'missing',
+      )?.dateKey ??
+      monthRecords[0]?.dateKey ??
+      null);
   const effectiveSelectedKey =
     selectedKey && monthView.cells.some((cell) => cell?.dateKey === selectedKey)
       ? selectedKey
@@ -140,22 +161,6 @@ export function History({ api }: { api: AppApi }) {
     setSelectedKey(null);
     setSheetOpen(false);
   };
-
-  if (cycles.length === 0) {
-    return (
-      <div className="page">
-        <div className="hero-card empty">
-          <div className="hero-title">还没有历史记录</div>
-          <p className="hint">在「今日」里录入第一次睡眠后，这里会按周期存档。</p>
-        </div>
-        {error ? (
-          <p className="error" role="alert">
-            {error}
-          </p>
-        ) : null}
-      </div>
-    );
-  }
 
   return (
     <div className="page history-page" onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
@@ -226,6 +231,7 @@ export function History({ api }: { api: AppApi }) {
           <>
             <HistoryMonthPanel
               view={monthView}
+              records={monthRecords}
               selectedKey={effectiveSelectedKey}
               categories={data.settings.categories}
               nowMs={nowMinute}
@@ -237,7 +243,9 @@ export function History({ api }: { api: AppApi }) {
               <section className="section">
                 <p className="hint">
                   {selectedRecord.disposition
-                    ? '已标记暂不补录'
+                    ? selectedRecord.disposition === 'deferred'
+                      ? '已标记暂不补录'
+                      : '已标记无法确认'
                     : selectedRecord.status === 'missing'
                       ? selectedRecord.covered
                         ? '有跨日活动，尚无本日起床记录'
@@ -266,9 +274,22 @@ export function History({ api }: { api: AppApi }) {
                         .catch((e) => setDayError(String(e)))
                     }
                   >
-                    {selectedRecord.disposition ? '取消暂不补录' : '暂不补录'}
+                    {selectedRecord.disposition ? '取消缺失标记' : '暂不补录'}
                   </button>
                 )}
+                {(selectedRecord.status === 'missing' || selectedRecord.status === 'partial') &&
+                  !selectedRecord.disposition && (
+                    <button
+                      className="btn ghost block"
+                      onClick={() =>
+                        void api
+                          .setDayResolution(selectedRecord.dateKey, 'unknown')
+                          .catch((e) => setDayError(String(e)))
+                      }
+                    >
+                      无法确认
+                    </button>
+                  )}
                 {dayError && <p role="alert">{dayError}</p>}
               </section>
             )}

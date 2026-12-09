@@ -24,6 +24,7 @@ export interface CategoryDayTotal {
   totalMs: number;
   /** 当天所有周期的总睡眠（含补觉）。 */
   sleepMs: number;
+  unknownMs: number;
 }
 
 export interface CategoryBucket {
@@ -47,6 +48,8 @@ export interface CategoryPeriod {
   totalMs: number;
   /** 本期的总睡眠（含补觉），用于和清醒时间对照。 */
   sleepMs: number;
+  unknownMs: number;
+  completeness: number | null;
   recordedDays: number;
   previousTotals: Record<string, number>;
   previousTotalMs: number;
@@ -167,6 +170,7 @@ export function buildCategoryDayTotals(
       categoryMs: summary.categoryMs,
       totalMs: totalOf(summary.categoryMs),
       sleepMs: summary.totalSleepMs,
+      unknownMs: summary.unknownMs,
     });
   }
   return out;
@@ -303,10 +307,14 @@ export function buildCategoryPeriod(
   const totals = rangeTotals(dayTotals, startMs, endMs);
   const previousTotals = rangeTotals(dayTotals, prevStartMs, prevEndMs);
   let recordedDays = 0;
+  let unknownMs = 0;
   for (let ms = startMs; ms <= endMs; ms = addLocalDaysMs(ms, 1)) {
     const day = dayTotals.get(dateKeyOfMs(ms));
     if (day && day.totalMs > 0) recordedDays += 1;
+    unknownMs += day?.unknownMs ?? 0;
   }
+  const sleepMs = rangeSleepMs(dayTotals, startMs, endMs);
+  const knownMs = totalOf(totals) + sleepMs;
   return {
     mode,
     startMs,
@@ -317,7 +325,9 @@ export function buildCategoryPeriod(
     buckets,
     totals,
     totalMs: totalOf(totals),
-    sleepMs: rangeSleepMs(dayTotals, startMs, endMs),
+    sleepMs,
+    unknownMs,
+    completeness: knownMs + unknownMs > 0 ? knownMs / (knownMs + unknownMs) : null,
     recordedDays,
     previousTotals,
     previousTotalMs: totalOf(previousTotals),

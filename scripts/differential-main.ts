@@ -1,5 +1,11 @@
 // Independent archive of the last published main; never imports the candidate.
 export {
+  periodRange,
+  previewPeriod,
+  buildPeriodExport,
+} from '../.superpowers/sdd/2026-12-09-cycle-recovery-and-migration/baseline-cc2c15e/src/application/periodExport';
+export { latestRecordedBoundary } from '../.superpowers/sdd/2026-12-09-cycle-recovery-and-migration/baseline-cc2c15e/src/modules/time-tracking/index';
+export {
   parseDataText,
   defaultData,
   applyLiveState,

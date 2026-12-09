@@ -254,8 +254,68 @@ function run() {
     rawBackupUnchanged: JSON.stringify(restoreBackup) === backupBefore,
     localUnchanged: JSON.stringify(current) === localBefore,
   };
+  // PR2/3 only exist on the main archive. Use identical synthetic data and
+  // independently invoke the actual public functions, including rejected inputs.
+  let prContracts;
+  if (
+    request.mainContracts &&
+    synthetic &&
+    'periodRange' in a &&
+    'previewPeriod' in a &&
+    'buildPeriodExport' in a &&
+    'latestRecordedBoundary' in a
+  ) {
+    const api = a as typeof import('./differential-candidate');
+    const all = synthetic.cycles;
+    const sorted = [...all].sort((x, y) => x.wakeAtMs - y.wakeAtMs);
+    const first = api.wakeDateOf(sorted[0].wakeAtMs),
+      last = api.wakeDateOf(sorted.at(-1)!.wakeAtMs);
+    const range = { startDate: first, endDate: last };
+    const at = request.nowMs;
+    const selected = api.previewPeriod(all, range, at);
+    const exact = api.previewPeriod(all, { startDate: first, endDate: first }, at);
+    const missing = api.previewPeriod(all, { startDate: '2000-01-01', endDate: '2000-01-01' }, at);
+    const files = (['txt', 'json', 'pdf'] as const).map((kind) => {
+      const result = api.buildPeriodExport(kind, all, synthetic.settings, range, at);
+      return kind === 'json' && 'text' in result
+        ? { ...result, text: JSON.parse(result.text) }
+        : result;
+    });
+    const boundary = api.latestRecordedBoundary(all, sorted.at(-1)!.id)!;
+    prContracts = {
+      presets: ['this-week', 'last-week', 'this-month', 'last-month', 'last-7-days'].map((p) =>
+        api.periodRange(p as Parameters<typeof api.periodRange>[0], at),
+      ),
+      preview: selected,
+      exact,
+      missing,
+      files,
+      invalidRange: outcome(() =>
+        api.previewPeriod(all, { startDate: last, endDate: '2000-01-01' }, at),
+      ),
+      emptyRange: outcome(() =>
+        api.buildPeriodExport(
+          'json',
+          all,
+          synthetic.settings,
+          { startDate: '2000-01-01', endDate: '2000-01-01' },
+          at,
+        ),
+      ),
+      boundaries: [api.latestRecordedBoundary([]), api.latestRecordedBoundary(all), boundary],
+      manualValidation: [-1, 0, 1].map((offset) => {
+        const sleepAtMs = boundary + offset;
+        const wakeAtMs = sleepAtMs + 8 * 3_600_000;
+        return {
+          valid: api.validateSleepInput({ sleepAtMs, wakeAtMs }, wakeAtMs),
+          strictlyAfter: sleepAtMs > boundary,
+        };
+      }),
+    };
+  }
   // Baseline limitations are included without masking differences.
   return {
+    ...(prContracts ? { prContracts } : {}),
     parsed,
     backupResult,
     summaries,

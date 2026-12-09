@@ -84,6 +84,7 @@ export function DurationChart({
                   textAnchor="middle"
                 >
                   {formatSleepShort(day.totalSleepMs)}
+                  {day.completeSleep === false ? '*' : ''}
                 </text>
               </>
             ) : (
@@ -114,7 +115,7 @@ export function IntervalChart({ week }: { week: WeekMetric }) {
   const rowH = 23;
   const top = 18;
   const H = top + 7 * rowH + 21;
-  const recorded = week.days.filter((d): d is DayMetric => d !== null);
+  const recorded = week.days.filter((d): d is DayMetric => d !== null && d.validTimes !== false);
   const axisStart = Math.min(
     AXIS_START,
     ...recorded.map((d) => Math.floor(d.bedMinutes / 60) * 60),
@@ -166,7 +167,7 @@ export function IntervalChart({ week }: { week: WeekMetric }) {
             <text x="0" y={y + 3} fontSize="9.2" fill="#8b94a5">
               {`周${['日', '一', '二', '三', '四', '五', '六'][new Date(date).getDay()]} ${new Date(date).getDate()}`}
             </text>
-            {day ? (
+            {day && day.validTimes !== false ? (
               (() => {
                 const x1 = clampX(xOf(day.bedMinutes));
                 const x2 = clampX(xOf(day.wakeMinutes));

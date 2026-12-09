@@ -11,6 +11,9 @@ import {
 import { formatHuman } from '../../modules/time-tracking/index';
 import { DriftChart, DurationChart, IntervalChart } from './HistoryCharts';
 
+const clockLabel = (minutes: number | null) =>
+  minutes === null ? '—' : formatClockMinutes(minutes);
+
 function weekAvgSleep(week: WeekMetric): number | null {
   let total = 0;
   let count = 0;
@@ -90,7 +93,10 @@ export function HistoryWeekPanel({
       : diff === 0
         ? '，与上周持平'
         : `，比上周${diff > 0 ? '多' : '少'} ${formatHuman(Math.abs(diff))}`);
-  const bedText = `入睡在 ${formatClockMinutes(stats.minBedMinutes)}–${formatClockMinutes(stats.maxBedMinutes)} 之间，跨度 ${formatHuman(stats.spreadMinutes * 60_000)}`;
+  const bedText =
+    stats.spreadMinutes === null
+      ? '没有有效入睡时点'
+      : `入睡在 ${clockLabel(stats.minBedMinutes)}–${clockLabel(stats.maxBedMinutes)} 之间，跨度 ${formatHuman(stats.spreadMinutes * 60_000)}`;
   const driftText =
     stats.avgAbsDriftMs === null
       ? '相邻两晚记录不足，暂时算不出参考截止偏移。'
@@ -138,7 +144,7 @@ export function HistoryWeekPanel({
               }}
             >
               <b>{formatWeekRange(week)}</b>
-              <span>{average === null ? '无记录' : `均睡 ${formatHuman(average)}`}</span>
+              <span>{average === null ? '无完整样本' : `均睡 ${formatHuman(average)}`}</span>
             </button>
           );
         })}
@@ -154,31 +160,32 @@ export function HistoryWeekPanel({
             <div className="history-hero-number mono">{averageLabel}</div>
           </div>
           <div className="history-hero-side mono">
-            平均入睡<b>{formatClockMinutes(stats.avgBedMinutes)}</b>
+            平均入睡（{stats.timeSamples} 天）<b>{clockLabel(stats.avgBedMinutes)}</b>
             <br />
-            平均起床<b>{formatClockMinutes(stats.avgWakeMinutes)}</b>
+            平均起床<b>{clockLabel(stats.avgWakeMinutes)}</b>
           </div>
         </div>
         <div className="history-hero-divider" />
         <div className="history-range-head">
           <span>入睡波动</span>
           <span>
-            跨度 <b>{formatHuman(stats.spreadMinutes * 60_000)}</b>
+            跨度{' '}
+            <b>{stats.spreadMinutes === null ? '—' : formatHuman(stats.spreadMinutes * 60_000)}</b>
           </span>
         </div>
         <div className="history-range-line">
           <div
             className="history-range-track"
             role="img"
-            aria-label={`最早入睡 ${formatClockMinutes(stats.minBedMinutes)}，最晚 ${formatClockMinutes(stats.maxBedMinutes)}`}
+            aria-label={`最早入睡 ${clockLabel(stats.minBedMinutes)}，最晚 ${clockLabel(stats.maxBedMinutes)}`}
           />
         </div>
         <div className="history-range-labels mono">
           <span>
-            最早 <b>{formatClockMinutes(stats.minBedMinutes)}</b>
+            最早 <b>{clockLabel(stats.minBedMinutes)}</b>
           </span>
           <span>
-            最晚 <b>{formatClockMinutes(stats.maxBedMinutes)}</b>
+            最晚 <b>{clockLabel(stats.maxBedMinutes)}</b>
           </span>
         </div>
         <div className="history-metric-pair">
@@ -191,7 +198,9 @@ export function HistoryWeekPanel({
           <div className="history-metric-pill">
             <span>最晚的一晚</span>
             <b className="mono">
-              {formatWeekday(stats.latest.dateMs)} {formatClockMinutes(stats.latest.bedMinutes)}
+              {stats.latest
+                ? `${formatWeekday(stats.latest.dateMs)} ${clockLabel(stats.latest.bedMinutes)}`
+                : '—'}
             </b>
           </div>
         </div>
@@ -214,7 +223,9 @@ export function HistoryWeekPanel({
           <span className="muted small">总睡眠含补觉</span>
         </div>
         <DurationChart week={active} avgSleepMs={stats.avgSleepMs} />
-        <p className="history-chart-note">虚线是本周平均 {averageLabel}；灰色短柱表示没有记录。</p>
+        <p className="history-chart-note">
+          虚线是本周平均 {averageLabel}；灰色短柱表示没有记录，* 表示仅已知睡眠，不计平均。
+        </p>
       </section>
 
       <section className="history-chart-card">

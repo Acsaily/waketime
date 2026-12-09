@@ -1,5 +1,4 @@
 import {
-  summarizeCycle,
   normalizeAttribution,
   unionWithin,
   durationOf,
@@ -8,6 +7,7 @@ import {
   type UnconfirmedInterval,
 } from '../time-tracking/index';
 import { addLocalDaysMs, dateKeyOfMs, msOfDateKey } from './history';
+export { attributionCoverage as coverageOf } from './metricEligibility';
 
 export type DailyRecordStatus =
   'future' | 'not-started' | 'today-entry' | 'missing' | 'partial' | 'recorded';
@@ -30,9 +30,9 @@ export function buildDailyRecords(
   const today = dateKeyOfMs(asOfMs);
   const earliest =
     [
-      ...cycles.map((c) => dateKeyOfMs(c.wakeAtMs)),
-      ...unknown.map((u) => dateKeyOfMs(u.startAtMs)),
-      ...resolutions.map((r) => r.dateKey),
+      ...cycles.filter((c) => c.wakeAtMs <= asOfMs).map((c) => dateKeyOfMs(c.wakeAtMs)),
+      ...unknown.filter((u) => u.startAtMs < asOfMs).map((u) => dateKeyOfMs(u.startAtMs)),
+      ...resolutions.filter((r) => r.dateKey <= today).map((r) => r.dateKey),
     ].sort()[0] ?? today;
   const cycleAttribution = cycles.map((c) => ({
     c,
@@ -46,10 +46,18 @@ export function buildDailyRecords(
   ) {
     const dateKey = dateKeyOfMs(day);
     const next = addLocalDaysMs(day, 1);
-    const selected = cycles.filter((c) => dateKeyOfMs(c.wakeAtMs) === dateKey);
+    const selected = cycles.filter(
+      (c) => c.wakeAtMs <= asOfMs && dateKeyOfMs(c.wakeAtMs) === dateKey,
+    );
     const observedEnd = Math.min(next, asOfMs);
     const covered = cycleAttribution.some(({ c, a }) => {
-      if (c.sleepAtMs < observedEnd && c.wakeAtMs > day) return true;
+      if (
+        observedEnd > day &&
+        c.sleepAtMs < observedEnd &&
+        c.wakeAtMs > day &&
+        c.wakeAtMs <= asOfMs
+      )
+        return true;
       const from = Math.max(day, a.start),
         to = Math.min(observedEnd, a.end);
       return to > from && to - from > durationOf(unionWithin(a.unknownSpans, from, to));
@@ -70,13 +78,19 @@ export function buildDailyRecords(
         ? 'future'
         : dateKey < earliest
           ? 'not-started'
-          : selected.length
-            ? unknownMs || disposition
-              ? 'partial'
-              : 'recorded'
-            : dateKey === today
-              ? 'today-entry'
-              : 'missing';
+          : unknownMs > 0 ||
+              (selected.length > 0 &&
+                (disposition ||
+                  cycleAttribution.some(
+                    ({ c, a }) =>
+                      selected.includes(c) && (a.unknownMs > 0 || c.lifecycle === 'needs-review'),
+                  )))
+            ? 'partial'
+            : selected.length
+              ? 'recorded'
+              : dateKey === today && !disposition
+                ? 'today-entry'
+                : 'missing';
     records.push({
       dateKey,
       status,
@@ -87,16 +101,4 @@ export function buildDailyRecords(
     });
   }
   return records;
-}
-
-export function coverageOf(cycle: Cycle, asOfMs: number) {
-  const totals = summarizeCycle(cycle, asOfMs);
-  const knownMs = totals.totalSleepMs + totals.awakeMs;
-  const totalMs = knownMs + totals.unknownMs;
-  return {
-    knownMs,
-    unknownMs: totals.unknownMs,
-    completeness: totalMs > 0 ? knownMs / totalMs : null,
-    complete: cycle.closedAtMs !== null && totals.unknownMs === 0,
-  };
 }

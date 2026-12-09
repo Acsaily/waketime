@@ -22,8 +22,20 @@ public final class TimerMath {
         return targetAtMs - nowMs;
     }
 
+    /** A repository read has one elapsed-time projection at its sampled wall time. */
+    private static long effectiveNow(TimerState state, long nowMs) {
+        if (state.observedTimelineMs > 0L && state.observedWallMs > 0L
+                && detectClockAnomaly(state.observedWallMs, state.observedTimelineMs))
+            return state.observedTimelineMs;
+        return nowMs;
+    }
+
     /** 在 wake..now 范围内累计补觉，旧备注从不参与分类推断。 */
     public static long napMs(TimerState state, long nowMs) {
+        return napMsAt(state, effectiveNow(state, nowMs));
+    }
+
+    private static long napMsAt(TimerState state, long nowMs) {
         long total = 0L;
         for (TimerState.Segment segment : state.segments) {
             if (!TimerState.CATEGORY_SLEEP.equals(segment.category)) continue;
@@ -35,6 +47,14 @@ public final class TimerMath {
     }
 
     public static long unknownMs(TimerState state, long nowMs) {
+        return unknownMsAt(state, effectiveNow(state, nowMs));
+    }
+
+    private static long unknownMsAt(TimerState state, long nowMs) {
+        return unionMs(unknownSpans(state, nowMs), state.wakeAtMs);
+    }
+
+    private static java.util.List<long[]> unknownSpans(TimerState state, long nowMs) {
         java.util.List<long[]> spans = new java.util.ArrayList<>();
         for (int i = 0; i < state.unknownIntervals.length(); i++) {
             org.json.JSONObject u = state.unknownIntervals.optJSONObject(i);
@@ -43,8 +63,12 @@ public final class TimerMath {
             long end = Math.min(nowMs, u.isNull("endAtMs") ? nowMs : u.optLong("endAtMs"));
             if (end > start) spans.add(new long[] { start, end });
         }
+        return spans;
+    }
+
+    private static long unionMs(java.util.List<long[]> spans, long wakeAtMs) {
         spans.sort(java.util.Comparator.comparingLong(s -> s[0]));
-        long end = state.wakeAtMs;
+        long end = wakeAtMs;
         long total = 0L;
         for (long[] span : spans) {
             total += Math.max(0L, span[1] - Math.max(end, span[0]));
@@ -55,7 +79,21 @@ public final class TimerMath {
 
     /** 实际清醒包含暂停空档，但排除补觉；补觉不会挪动 targetAt。 */
     public static long awakeMs(TimerState state, long nowMs) {
-        return Math.max(0L, nowMs - state.wakeAtMs - napMs(state, nowMs) - unknownMs(state, nowMs));
+        long effective = effectiveNow(state, nowMs);
+        if ("needs-review".equals(state.lifecycle) && state.blockedAtMs > 0L)
+            effective = Math.max(effective, state.blockedAtMs);
+        long spanMs = Math.max(0L, effective - state.wakeAtMs);
+        // Legacy sleep-only overlap retains the old arithmetic; when unknown
+        // attribution exists, its union with sleep must not be double deducted.
+        if (state.unknownIntervals.length() == 0) return Math.max(0L, spanMs - napMsAt(state, effective));
+        java.util.List<long[]> excluded = unknownSpans(state, effective);
+        for (TimerState.Segment segment : state.segments) {
+            if (!TimerState.CATEGORY_SLEEP.equals(segment.category)) continue;
+            long start = Math.max(state.wakeAtMs, segment.startAtMs);
+            long end = Math.min(effective, segment.isOpen() ? effective : segment.endAtMs);
+            if (end > start) excluded.add(new long[]{start, end});
+        }
+        return Math.max(0L, spanMs - unionMs(excluded, state.wakeAtMs));
     }
 
     public static long totalSleepMs(TimerState state, long nowMs) {

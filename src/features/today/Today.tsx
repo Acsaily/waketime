@@ -20,7 +20,11 @@ import {
 import { wakeDateOf } from '../../modules/analytics/index';
 
 export function Today({ api }: { api: AppApi }) {
-  const { live, data, now, error, screenshotUrl } = api;
+  const { live, data, error, screenshotUrl } = api;
+  const now =
+    live?.clockAnomaly && live.effectiveAtMs !== undefined && live.observedAtMs !== undefined
+      ? live.effectiveAtMs + Math.max(0, api.now - live.observedAtMs)
+      : api.now;
   const [sleepOpen, setSleepOpen] = useState(false);
   const [backfillOpen, setBackfillOpen] = useState(false);
   const [confirmStart, setConfirmStart] = useState('');

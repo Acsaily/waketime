@@ -154,8 +154,12 @@ export function planReconstruction(
           endAtMs: close ?? null,
           reason: 'missed-recording',
         });
-      if (close === null && parent && nextUnknown.length === 0) {
-        const last = Math.max(end, ...after.map((s) => s.endAtMs || asOfMs));
+      if (close === null && parent && !nextUnknown.some((u) => u.endAtMs === null)) {
+        const last = Math.max(
+          end,
+          ...after.map((s) => s.endAtMs || asOfMs),
+          ...nextUnknown.map((u) => u.endAtMs ?? asOfMs),
+        );
         if (last <= asOfMs)
           nextUnknown.push({
             id: `${id}:backfill-unknown`,

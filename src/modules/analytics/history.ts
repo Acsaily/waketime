@@ -1,5 +1,6 @@
 import { summarizeCycle, type Cycle, type CycleSummary } from '../time-tracking/index';
 import { clockMinutesLateNight, wakeDateOf } from './trends';
+import { cycleEligibility, unresolvedWakeDay, type AttributionContext } from './metricEligibility';
 
 const MINUTE_MS = 60_000;
 
@@ -51,6 +52,8 @@ export interface DayMetric {
   totalSleepMs: number;
   /** Explicitly attributed schema-4 days may be incomplete. */
   completeSleep?: boolean;
+  completeAwake?: boolean;
+  validTimes?: boolean;
   /** 主睡眠入睡时刻，凌晨折算到 24h 之后（便于跨午夜比较） */
   bedMinutes: number;
   wakeMinutes: number;
@@ -59,7 +62,11 @@ export interface DayMetric {
 }
 
 /** 以“起床日”为键聚合；同一天多次睡眠时保留全部，主睡眠取总睡眠最长的一条。 */
-export function buildDayMetrics(cycles: Cycle[], nowMs: number): Map<string, DayMetric> {
+export function buildDayMetrics(
+  cycles: Cycle[],
+  nowMs: number,
+  context: AttributionContext = {},
+): Map<string, DayMetric> {
   const groups = new Map<string, Cycle[]>();
   for (const c of cycles) {
     const key = wakeDateOf(c.wakeAtMs);
@@ -85,6 +92,10 @@ export function buildDayMetrics(cycles: Cycle[], nowMs: number): Map<string, Day
       (sum, c) => sum + (summaries.get(c.id)?.totalSleepMs ?? 0),
       0,
     );
+    const eligible = sorted.map((c) =>
+      cycleEligibility(c, nowMs, unresolvedWakeDay(c, key, nowMs, context)),
+    );
+    const validTimes = cycleEligibility(primary, nowMs).mainSleepMs !== null;
     const bedMinutes = clockMinutesLateNight(primary.sleepAtMs);
     out.set(key, {
       dateKey: key,
@@ -92,13 +103,9 @@ export function buildDayMetrics(cycles: Cycle[], nowMs: number): Map<string, Day
       cycles: sorted,
       primary,
       totalSleepMs,
-      ...(sorted.some((c) => c.lifecycle !== undefined || c.unknownIntervals !== undefined)
-        ? {
-            completeSleep: sorted.every(
-              (c) => c.closedAtMs !== null && summaries.get(c.id)?.unknownMs === 0,
-            ),
-          }
-        : {}),
+      completeSleep: eligible.every((e) => e.totalSleepMs !== null),
+      completeAwake: eligible.every((e) => e.awakeMs !== null),
+      validTimes,
       bedMinutes,
       // 用“入睡 + 主睡眠时长”得到起床时刻，避免把午后的起床错误折回当天上午。
       wakeMinutes: bedMinutes + (primary.wakeAtMs - primary.sleepAtMs) / MINUTE_MS,
@@ -109,7 +116,10 @@ export function buildDayMetrics(cycles: Cycle[], nowMs: number): Map<string, Day
   // drift = 下一天主睡眠的入睡时刻 − 本次参考截止；缺一天就不跨日硬算。
   for (const day of out.values()) {
     const next = out.get(addDateKey(day.dateKey, 1));
-    day.driftMs = next ? next.primary.sleepAtMs - day.primary.targetAtMs : null;
+    day.driftMs =
+      next && day.validTimes && next.validTimes
+        ? next.primary.sleepAtMs - day.primary.targetAtMs
+        : null;
   }
   return out;
 }
@@ -133,15 +143,16 @@ export interface WeekStats {
   recordedDays: number;
   avgSleepMs: number | null;
   sleepSamples?: number;
-  avgBedMinutes: number;
-  avgWakeMinutes: number;
-  minBedMinutes: number;
-  maxBedMinutes: number;
-  spreadMinutes: number;
+  timeSamples: number;
+  avgBedMinutes: number | null;
+  avgWakeMinutes: number | null;
+  minBedMinutes: number | null;
+  maxBedMinutes: number | null;
+  spreadMinutes: number | null;
   drifts: DriftPoint[];
   avgAbsDriftMs: number | null;
   maxDrift: DriftPoint | null;
-  latest: DayMetric;
+  latest: DayMetric | null;
 }
 
 export function buildWeeks(days: Map<string, DayMetric>): WeekMetric[] {
@@ -168,9 +179,10 @@ function mean(values: number[]): number | null {
 export function weekStats(week: WeekMetric): WeekStats | null {
   const recorded = week.days.filter((d): d is DayMetric => d !== null);
   if (!recorded.length) return null;
-  const beds = recorded.map((d) => d.bedMinutes);
-  const minBed = Math.min(...beds);
-  const maxBed = Math.max(...beds);
+  const timed = recorded.filter((d) => d.validTimes !== false);
+  const beds = timed.map((d) => d.bedMinutes);
+  const minBed = beds.length ? Math.min(...beds) : null;
+  const maxBed = beds.length ? Math.max(...beds) : null;
   const drifts = recorded
     .filter((d): d is DayMetric & { driftMs: number } => d.driftMs !== null)
     .map((d) => ({ dateKey: d.dateKey, driftMs: d.driftMs }));
@@ -185,15 +197,19 @@ export function weekStats(week: WeekMetric): WeekStats | null {
     ...(recorded.some((d) => d.completeSleep !== undefined)
       ? { sleepSamples: recorded.filter((d) => d.completeSleep !== false).length }
       : {}),
-    avgBedMinutes: mean(beds) ?? minBed,
-    avgWakeMinutes: mean(recorded.map((d) => d.wakeMinutes)) ?? 0,
+    timeSamples: timed.length,
+    avgBedMinutes: mean(beds),
+    avgWakeMinutes: mean(timed.map((d) => d.wakeMinutes)),
     minBedMinutes: minBed,
     maxBedMinutes: maxBed,
-    spreadMinutes: maxBed - minBed,
+    spreadMinutes: minBed === null || maxBed === null ? null : maxBed - minBed,
     drifts,
     avgAbsDriftMs: mean(drifts.map((d) => Math.abs(d.driftMs))),
     maxDrift,
-    latest: recorded.reduce((best, d) => (d.bedMinutes > best.bedMinutes ? d : best)),
+    latest: timed.reduce<DayMetric | null>(
+      (best, d) => (!best || d.bedMinutes > best.bedMinutes ? d : best),
+      null,
+    ),
   };
 }
 
@@ -213,6 +229,8 @@ export interface MonthView {
   recorded: DayMetric[];
   recordedDays: number;
   avgSleepMs: number | null;
+  sleepSamples: number;
+  timeSamples: number;
   avgBedMinutes: number | null;
 }
 
@@ -244,7 +262,9 @@ export function buildMonthView(
     recorded,
     recordedDays: recorded.length,
     avgSleepMs: mean(recorded.filter((d) => d.completeSleep !== false).map((d) => d.totalSleepMs)),
-    avgBedMinutes: mean(recorded.map((d) => d.bedMinutes)),
+    sleepSamples: recorded.filter((d) => d.completeSleep !== false).length,
+    timeSamples: recorded.filter((d) => d.validTimes !== false).length,
+    avgBedMinutes: mean(recorded.filter((d) => d.validTimes !== false).map((d) => d.bedMinutes)),
   };
 }
 

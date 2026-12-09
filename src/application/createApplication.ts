@@ -642,7 +642,9 @@ export function createApplication({
     const { data } = snapshot;
     if (kind === 'history') {
       const at = exportClock();
-      const payload = JSON.parse(buildBackupJson(data.cycles, data.settings, () => at));
+      const payload = JSON.parse(
+        buildBackupJson(data.cycles, data.settings, () => at, 'history', data),
+      );
       await files.shareTextFile(
         `waketime-history-${new Date(at).toISOString().slice(0, 10)}.json`,
         JSON.stringify(
@@ -667,6 +669,7 @@ export function createApplication({
               snapshot.data.settings,
               exportClock,
               'history',
+              snapshot.data,
             ),
             at: exportClock(),
             complete: false,
@@ -681,7 +684,11 @@ export function createApplication({
         const businessState = { ...state };
         delete businessState.maintenanceOperationId;
         delete businessState.completedOperationId;
-        const payload = JSON.parse(buildBackupJson(isolated.cycles, isolated.settings, () => at));
+        delete businessState.effectiveAtMs;
+        delete businessState.observedAtMs;
+        const payload = JSON.parse(
+          buildBackupJson(isolated.cycles, isolated.settings, () => at, undefined, isolated),
+        );
         return {
           at,
           complete: true,
@@ -713,21 +720,28 @@ export function createApplication({
     if (kind === 'txt') {
       await files.shareTextFile(
         dayFileName(cycle.id, 'txt'),
-        buildDayTxt(cycle, data.cycles, data.settings.categories, exportClock),
+        buildDayTxt(cycle, data.cycles, data.settings.categories, exportClock, 'all', data),
       );
       return `已生成 ${cycle.id} 的 TXT`;
     }
     if (kind === 'json') {
       await files.shareTextFile(
         dayFileName(cycle.id, 'json'),
-        buildBackupJson([cycle], data.settings, exportClock, 'cycle'),
+        buildBackupJson([cycle], data.settings, exportClock, 'cycle', data),
       );
       return `已生成 ${cycle.id} 的 JSON`;
     }
     if (!isNativePlatform) throw new Error('PDF 只能在手机上生成（浏览器里没有原生渲染）');
     const res = await files.exportPdf({
       filename: dayFileName(cycle.id, 'pdf'),
-      blocks: buildPdfBlocks(cycle, data.cycles, data.settings.categories, exportClock),
+      blocks: buildPdfBlocks(
+        cycle,
+        data.cycles,
+        data.settings.categories,
+        exportClock,
+        'all',
+        data,
+      ),
       share: true,
     });
     return `已生成 PDF（${Math.round(res.size / 1024)} KB），正在打开分享面板…`;

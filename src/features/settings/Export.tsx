@@ -8,6 +8,7 @@ import {
 } from '../../application/index';
 import { summarizeCycle, formatHuman, formatClock } from '../../modules/time-tracking/index';
 import { CycleSummary } from './CycleSummary';
+import { coverageOf } from '../../modules/analytics/index';
 
 const shortcuts: { preset: PeriodPreset; label: string }[] = [
   { preset: 'this-week', label: '本周' },
@@ -43,6 +44,9 @@ export function ExportPanel({
   const choices = sameDay ? (preview?.cycles ?? []) : [];
   const selected = choices.length === 1 ? choices[0] : choices.find((c) => c.id === selectedId);
   const totals = selected ? summarizeCycle(selected, api.now) : null;
+  const completeness = selected
+    ? coverageOf(selected, api.now).completeness
+    : preview?.completeness;
   const recordedDays = selected ? 1 : (preview?.recordedDays ?? 0);
   const count = selected ? 1 : (preview?.cycles.length ?? 0);
   const openCycles = selected ? Number(selected.closedAtMs === null) : (preview?.openCycles ?? 0);
@@ -158,6 +162,17 @@ export function ExportPanel({
                 className="export-summary"
               />
             ) : null}
+            {(totals?.unknownMs ?? preview.unknownMs) > 0 && (
+              <p className="tiny">
+                待确认 {formatHuman(totals?.unknownMs ?? preview.unknownMs)} · 归属完整度{' '}
+                {completeness == null ? '—' : `${Math.round(completeness * 100)}%`}
+              </p>
+            )}
+            {!selected && (
+              <p className="tiny">
+                {preview.missingDays} 天待补录或部分记录；总睡眠有效样本 {preview.sleepSamples} 个。
+              </p>
+            )}
             {openCycles ? (
               <p className="tiny">{openCycles} 个周期尚未结束，按当前已记录内容统计。</p>
             ) : null}

@@ -3,7 +3,7 @@ import type { Cycle, Segment } from '../../modules/time-tracking/index';
 import type { CategoryDefinition } from '../../modules/classification/index';
 import { categoryPath, completeCategories } from '../../modules/classification/index';
 import { categoryColor } from '../../modules/classification/index';
-import type { DayMetric, MonthView } from '../../modules/analytics/index';
+import type { DayMetric, MonthView, DailyRecord } from '../../modules/analytics/index';
 import {
   dateKeyOfMs,
   formatClockMinutes,
@@ -12,6 +12,7 @@ import {
   formatSignedShort,
   formatSleepShort,
   summarizeDay,
+  coverageOf,
 } from '../../modules/analytics/index';
 import { summarizeCycle } from '../../modules/time-tracking/index';
 import { formatClock, formatHuman } from '../../modules/time-tracking/index';
@@ -127,7 +128,10 @@ function DayDetail({
               </span>
             </div>
             {totals.unknownMs > 0 || cycle.lifecycle === 'needs-review' ? (
-              <p className="warn-text">待确认 {formatHuman(totals.unknownMs)} · 未计入清醒或睡眠</p>
+              <p className="warn-text">
+                待确认 {formatHuman(totals.unknownMs)} · 归属完整度{' '}
+                {Math.round((coverageOf(cycle, nowMs).completeness ?? 0) * 100)}%
+              </p>
             ) : null}
             <CategoryChips cycle={cycle} categories={categories} nowMs={nowMs} />
             <Timeline
@@ -162,6 +166,7 @@ function DayDetail({
 
 export function HistoryMonthPanel({
   view,
+  records = [],
   selectedKey,
   categories,
   nowMs,
@@ -170,6 +175,7 @@ export function HistoryMonthPanel({
   onEdit,
 }: {
   view: MonthView;
+  records?: DailyRecord[];
   selectedKey: string | null;
   categories: CategoryDefinition[];
   nowMs: number;
@@ -220,7 +226,8 @@ export function HistoryMonthPanel({
           记录 <b>{view.recordedDays}</b> 天
         </span>
         <span>
-          平均睡眠 <b>{view.avgSleepMs === null ? '—' : formatHuman(view.avgSleepMs)}</b>
+          平均睡眠（{view.sleepSamples} 天）{' '}
+          <b>{view.avgSleepMs === null ? '—' : formatHuman(view.avgSleepMs)}</b>
         </span>
         <span>
           平均入睡{' '}
@@ -256,6 +263,17 @@ export function HistoryMonthPanel({
               .filter(Boolean)
               .join(' ');
             const drift = cell.day?.driftMs;
+            const status = records.find((r) => r.dateKey === cell.dateKey)?.status;
+            const label = status
+              ? {
+                  future: '未来',
+                  'not-started': '未开始',
+                  'today-entry': '待录入',
+                  missing: '待补录',
+                  partial: '部分',
+                  recorded: '已记录',
+                }[status]
+              : undefined;
             return (
               <button
                 type="button"
@@ -268,8 +286,8 @@ export function HistoryMonthPanel({
                     ? `睡眠 ${formatHuman(cell.day.totalSleepMs)}，相对参考截止 ${drift === null || drift === undefined ? '无法比较' : formatSignedShort(drift)}`
                     : cell.future
                       ? '还没到这一天'
-                      : '没有记录'
-                }`}
+                      : (label ?? '没有记录')
+                }${status === 'partial' ? '，部分记录' : ''}`}
                 onClick={() => pickDay(cell.dateKey)}
               >
                 <span className="history-cal-day">{new Date(cell.dateMs).getDate()}</span>
@@ -277,6 +295,7 @@ export function HistoryMonthPanel({
                   <>
                     <span className="history-cal-sleep">
                       {formatSleepShort(cell.day.totalSleepMs)}
+                      {status === 'partial' ? '*' : ''}
                     </span>
                     <span
                       className={`history-cal-drift ${drift === null || drift === undefined ? 'none' : drift > 0 ? 'late' : 'early'}`}
@@ -285,7 +304,9 @@ export function HistoryMonthPanel({
                     </span>
                   </>
                 ) : (
-                  <span className="history-cal-sleep placeholder">{cell.future ? '' : '—'}</span>
+                  <span className="history-cal-sleep placeholder">
+                    {cell.future ? '' : (label ?? '—')}
+                  </span>
                 )}
               </button>
             );

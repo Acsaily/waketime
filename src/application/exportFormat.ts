@@ -15,14 +15,33 @@ import {
   formatDuration,
   formatHuman,
 } from '../modules/time-tracking/index';
-import { buildTrend, formatSigned, summarizeTrend } from '../modules/analytics/index';
+import {
+  buildTrend,
+  formatSigned,
+  summarizeTrend,
+  coverageOf,
+  cycleAttribution,
+  type AttributionContext,
+} from '../modules/analytics/index';
+import { normalizeAttribution, knownDuration } from '../modules/time-tracking/index';
+
+export function attributionText(cycle: Cycle, nowMs: number): string {
+  const { completeness } = coverageOf(cycle, nowMs);
+  const a = cycleAttribution(cycle, nowMs);
+  return `归属完整度：${completeness === null ? '—' : `${Math.round(completeness * 100)}%`}；主睡眠来源 ${cycle.source}；起床后来源：旧记录 ${formatHuman(a.legacyMs)}、明确 ${formatHuman(a.explicitMs)}、推定 ${formatHuman(a.inferredMs)}、系统补齐 ${formatHuman(a.systemGapMs)}。完整度仅表示时间归属；未结束或待确认周期的总睡眠为已知值。`;
+}
+
+export function segmentObservedEnd(cycle: Cycle, nowMs: number) {
+  return normalizeAttribution(cycle, cycle.unknownIntervals ?? [], nowMs);
+}
 
 function segmentLines(cycle: Cycle, nowMs: number, categories: CategoryDefinition[]): string[] {
   const segs = cycle.session?.segments ?? [];
   if (segs.length === 0) return ['（当天没有计次记录）'];
   return segs.map((s) => {
-    const end = Math.min(s.endAtMs || nowMs, cycle.closedAtMs ?? nowMs);
-    const dur = Math.max(0, end - s.startAtMs);
+    const a = segmentObservedEnd(cycle, nowMs);
+    const end = Math.min(s.endAtMs || a.end, a.end);
+    const dur = knownDuration(s.startAtMs, end, a.unknownSpans);
     const note = s.note?.trim() ? s.note.trim() : '（无备注）';
     return `${formatClock(s.startAtMs)}-${formatClock(end)}  ${formatHuman(dur).padEnd(6)}  [${categoryPath(categoryOf(s), categories)}] ${note}${s.endAtMs ? '' : '  [进行中]'}`;
   });
@@ -62,6 +81,7 @@ export function buildDayTxt(
   categories: CategoryDefinition[] = defaultCategories(),
   now: () => number = Date.now,
   scope: 'all' | 'range' = 'all',
+  context: AttributionContext = {},
 ): string {
   const segs = cycle.session?.segments ?? [];
   const nowMs = now();
@@ -70,7 +90,7 @@ export function buildDayTxt(
   const m = cycle.sleepMetrics;
   const lines: string[] = [];
   lines.push('清醒时光 · 单日记录');
-  lines.push(`导出时间：${formatDate(now())} ${formatClock(now())}`);
+  lines.push(`导出时间：${formatDate(nowMs)} ${formatClock(nowMs)}`);
   lines.push(`日期：${cycle.id}（${cycle.timeZone}）`);
   lines.push('');
   lines.push('== 睡眠 ==');
@@ -100,14 +120,16 @@ export function buildDayTxt(
   if (cycle.closedAtMs) lines.push(`本次记录已于 ${formatClock(cycle.closedAtMs)} 结束`);
   if (cycle.flags.length > 0) lines.push(`异常标记：${cycle.flags.join(', ')}`);
   // 波动 / 超时：相对上一周期的睡眠变化、相对参考截止的超时或提前
-  const trend = buildTrend(allCycles.length > 0 ? allCycles : [cycle], now());
+  lines.push(attributionText(cycle, nowMs));
+  const trend = buildTrend(allCycles.length > 0 ? allCycles : [cycle], nowMs, context);
   const idx = trend.findIndex((d) => d.id === cycle.id);
   if (idx >= 0) {
     const d = trend[idx];
     lines.push('');
     lines.push('== 波动与超时 ==');
     lines.push(
-      '距本次起床：' + formatDuration(Math.max(0, (cycle.closedAtMs ?? now()) - cycle.wakeAtMs)),
+      '距本次起床：' +
+        formatDuration(Math.max(0, Math.min(cycle.closedAtMs ?? nowMs, nowMs) - cycle.wakeAtMs)),
     );
     lines.push('本周期睡眠时长：' + formatHuman(totals.totalSleepMs));
     if (d.durationDeltaMs !== null) {
@@ -151,13 +173,14 @@ export function buildBackupJson(
   settings: Settings = defaultData().settings,
   now: () => number = Date.now,
   exportScope?: 'cycle' | 'history' | 'range',
+  context: AttributionContext = {},
 ): string {
   const categories = completeCategories(
     settings.categories,
     cycles.flatMap((c) => c.session?.segments ?? []),
   );
   const nowMs = now();
-  const trend = buildTrend(cycles, nowMs);
+  const trend = buildTrend(cycles, nowMs, context);
   const summary = summarizeTrend(trend);
   return JSON.stringify(
     {
@@ -173,6 +196,9 @@ export function buildBackupJson(
         return {
           cycleId: c.id,
           ...totals,
+          ...coverageOf(c, nowMs),
+          mainSleepSource: c.source,
+          attribution: cycleAttribution(c, nowMs),
           categorySummaries: Object.entries(totals.categoryMs).map(([id, durationMs]) => {
             const cat = categories.find((item) => item.id === id);
             const parent = cat?.parentId

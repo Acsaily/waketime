@@ -359,6 +359,13 @@ export function CategoryStatsPanel({
             )}
           </div>
         ) : null}
+        {period.unknownMs > 0 && (
+          <p className="tiny">
+            待确认 {formatHuman(period.unknownMs)} · 归属完整度{' '}
+            {period.completeness === null ? '—' : `${Math.round(period.completeness * 100)}%`}
+            ；睡眠和清醒为已知合计。
+          </p>
+        )}
         <p className="tiny">
           按起床日归档；补觉和主睡眠不计入分类。{period.ongoing ? '本期仍在进行。' : ''}
         </p>

@@ -292,6 +292,10 @@ public class WakeTimerPlugin extends Plugin {
         o.put("sessionStartedAtMs", state.sessionStartedAtMs);
         o.put("notificationsEnabled", state.notificationsEnabled);
         o.put("clockAnomaly", state.clockAnomaly);
+        if (state.observedTimelineMs() > 0L) {
+            o.put("effectiveAtMs", state.observedTimelineMs());
+            o.put("observedAtMs", state.observedWallMs());
+        }
         JSArray segments = new JSArray();
         for (TimerState.Segment segment : state.segments) {
             JSObject so = new JSObject();

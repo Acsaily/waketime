@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { periodRange, previewPeriod } from '../../src/application/index';
+import {
+  buildDayTxt,
+  buildPdfBlocks,
+  buildBackupJson,
+  periodRange,
+  previewPeriod,
+  defaultData,
+} from '../../src/application/index';
+import { buildPeriodExport } from '../../src/application/periodExport';
 import { cycle, H } from '../fixtures';
 import type { Cycle } from '../../src/modules/time-tracking/index';
 
@@ -15,6 +23,46 @@ function record(day: number, id: string, hour = 8, open = false): Cycle {
 }
 
 describe('period export selection', () => {
+  it('exports independent facts, known coverage and source metadata with one fixed as-of', () => {
+    const c = record(9, 'open', 8, true);
+    const now = local(9, 12);
+    const settings = defaultData().settings;
+    c.unknownIntervals = [
+      {
+        id: 'gap',
+        startAtMs: c.wakeAtMs + H,
+        endAtMs: c.wakeAtMs + 3 * H,
+        reason: 'migration-gap',
+        cycleId: c.id,
+      },
+    ];
+    const range = { startDate: '2026-11-09', endDate: '2026-11-09' };
+    const p = previewPeriod([c], range, now);
+    expect(p).toMatchObject({ unknownMs: 2 * H, completeness: 10 / 12, sleepSamples: 0 });
+    const raw = JSON.parse(
+      (buildPeriodExport('json', [c], settings, range, now) as { text: string }).text,
+    );
+    expect(raw.cycleSummaries[0]).toMatchObject({
+      completeness: 10 / 12,
+      knownMs: 10 * H,
+      mainSleepSource: 'manual',
+      attribution: { inferredMs: 2 * H },
+    });
+    expect(raw.trendSummary).toMatchObject({
+      sleepSamples: 0,
+      mainSleepSamples: 1,
+      timeSamples: 1,
+    });
+    expect(buildDayTxt(c, [c], settings.categories, () => now)).toContain('归属完整度');
+    expect(
+      buildPdfBlocks(c, [c], settings.categories, () => now).some((b) =>
+        b.text?.includes('归属完整度'),
+      ),
+    ).toBe(true);
+    let calls = 0;
+    expect(JSON.parse(buildBackupJson([c], settings, () => now + calls++)).exportedAtMs).toBe(now);
+    expect(calls).toBe(1);
+  });
   it('has a reportable missing date after records started, but not a future-only range', () => {
     const records = [record(9, 'first')];
     const missing = previewPeriod(
@@ -25,6 +73,25 @@ describe('period export selection', () => {
     expect(missing.cycles).toEqual([]);
     expect(missing.hasInformation).toBe(true);
     expect(missing.dailyCoverage[0].status).toBe('missing');
+    const report = buildPeriodExport(
+      'json',
+      records,
+      defaultData().settings,
+      { startDate: '2026-11-10', endDate: '2026-11-10' },
+      local(12),
+    );
+    expect(JSON.parse((report as { text: string }).text)).toMatchObject({
+      cycles: [],
+      exportScope: 'range',
+      dailyCoverage: [{ status: 'missing' }],
+      trendSummary: { avgSleepMs: null, sleepSamples: 0 },
+    });
+    const futureRange = { startDate: '2026-11-13', endDate: '2026-11-13' };
+    expect(
+      previewPeriod([...records, record(13, 'future')], futureRange, local(12), {
+        dayResolutions: [{ dateKey: '2026-11-13', disposition: 'deferred' }],
+      }).hasInformation,
+    ).toBe(false);
     expect(
       previewPeriod(records, { startDate: '2026-11-13', endDate: '2026-11-13' }, local(12))
         .hasInformation,

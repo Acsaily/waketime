@@ -58,6 +58,9 @@ export function Stats({ api }: { api: AppApi }) {
         live?.cycleId === c.id && live.status !== 'idle'
           ? {
               ...c,
+              lifecycle: live.lifecycle ?? c.lifecycle,
+              unknownIntervals: live.unknownIntervals ?? c.unknownIntervals,
+              reviewBoundary: live.reviewBoundary ?? c.reviewBoundary,
               session: {
                 id: live.sessionId,
                 status: live.status,
@@ -70,7 +73,7 @@ export function Stats({ api }: { api: AppApi }) {
     [data.cycles, live],
   );
 
-  const days = useMemo(() => buildDayMetrics(cycles, nowMinute), [cycles, nowMinute]);
+  const days = useMemo(() => buildDayMetrics(cycles, nowMinute, data), [cycles, nowMinute, data]);
   const dayTotals = useMemo(() => buildCategoryDayTotals(days, nowMinute), [days, nowMinute]);
   const period = useMemo(
     () => buildCategoryPeriod(days, mode, anchor, nowMinute, dayTotals),
