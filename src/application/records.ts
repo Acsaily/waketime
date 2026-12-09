@@ -53,8 +53,13 @@ export function applyLiveState(data: AppData, live: LiveState, nowMs: number): A
     updatedAtMs: nowMs,
   };
   if (prev && live.revision !== undefined) {
-    const unchanged =
-      JSON.stringify({ ...cycle, updatedAtMs: prev.updatedAtMs }) === JSON.stringify(prev);
+    const canonical = (value: unknown): string =>
+      JSON.stringify(value, (_key, v: unknown) =>
+        v && typeof v === 'object' && !Array.isArray(v)
+          ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a.localeCompare(b)))
+          : v,
+      );
+    const unchanged = canonical({ ...cycle, updatedAtMs: prev.updatedAtMs }) === canonical(prev);
     if (unchanged) cycle.updatedAtMs = prev.updatedAtMs;
   }
 
@@ -63,7 +68,7 @@ export function applyLiveState(data: AppData, live: LiveState, nowMs: number): A
   // 最后一次计次到睡觉的开放尾段，默认标成“睡前时间（待分配）”；不改其他未分类段。
   const cycles = data.cycles
     .filter((c) => c.id !== cycle.id)
-    .map((c) => closeForNextSleep(c, live.sleepAtMs, nowMs));
+    .map((c) => (c.lifecycle === 'needs-review' ? c : closeForNextSleep(c, live.sleepAtMs, nowMs)));
 
   const sorted = [...cycles, cycle].sort((a, b) => b.wakeAtMs - a.wakeAtMs);
   return {

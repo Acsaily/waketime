@@ -93,6 +93,7 @@ public class TimerRepository {
         if (candidate == null) throw new IllegalArgumentException("候选计时状态不合法");
         long wall = clock.wallMs();
         long mono = clock.monoMs();
+        validateReplacement(candidate, wall);
         candidate.notificationsEnabled = state.notificationsEnabled;
         candidate.bootId = clock.bootId();
         candidate.clockAnomaly = false;
@@ -109,6 +110,25 @@ public class TimerRepository {
         candidate.maintenanceOperationId = operationId;
         commit(candidate, wall, mono);
         return state;
+    }
+
+    private static void validateReplacement(TimerState candidate, long now) {
+        if (TimerState.STATUS_IDLE.equals(candidate.status)) return;
+        if (candidate.sleepAtMs <= 0 || candidate.wakeAtMs <= candidate.sleepAtMs || candidate.wakeAtMs > now || candidate.targetAtMs != TimerMath.targetAt(candidate.sleepAtMs)) throw new IllegalArgumentException("候选周期时间不合法");
+        boolean running = TimerState.STATUS_RUNNING.equals(candidate.status);
+        if (running && !"active".equals(candidate.lifecycle)) throw new IllegalArgumentException("待确认周期不能运行");
+        java.util.HashSet<String> ids = new java.util.HashSet<>();
+        long cursor = candidate.wakeAtMs;
+        int opens = 0;
+        for (TimerState.Segment s : candidate.segments) {
+            if (!ids.add(s.id) || s.id.isEmpty() || s.startAtMs < cursor || s.startAtMs > now || (!s.isOpen() && (s.endAtMs <= s.startAtMs || s.endAtMs > now))) throw new IllegalArgumentException("候选段时间或编号不合法");
+            if (s.isOpen()) { opens++; cursor = now; } else cursor = s.endAtMs;
+        }
+        if (opens != (running ? 1 : 0)) throw new IllegalArgumentException("候选会话开放段不一致");
+        for (int i = 0; i < candidate.unknownIntervals.length(); i++) {
+            org.json.JSONObject u = candidate.unknownIntervals.optJSONObject(i);
+            if (u == null || !candidate.cycleId.equals(u.optString("cycleId")) || u.optLong("startAtMs") < candidate.wakeAtMs || (!u.isNull("endAtMs") && u.optLong("endAtMs") <= u.optLong("startAtMs"))) throw new IllegalArgumentException("候选待确认范围不合法");
+        }
     }
 
     public synchronized TimerState finishMaintenance(String operationId) {
