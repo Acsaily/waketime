@@ -121,6 +121,12 @@ async function finishHistory(
       !cycle?.session ||
       cycle.sleepAtMs !== native.sleepAtMs ||
       cycle.wakeAtMs !== native.wakeAtMs ||
+      cycle.targetAtMs !== native.targetAtMs ||
+      cycle.closedAtMs !== null ||
+      (cycle.lifecycle ?? 'active') !== (native.lifecycle ?? 'active') ||
+      cycle.session.startedAtMs !== native.sessionStartedAtMs ||
+      (cycle.reviewBoundary &&
+        canonical(cycle.reviewBoundary) !== canonical(native.reviewBoundary)) ||
       cycle.session.id !== native.sessionId ||
       cycle.session.status !== native.status ||
       canonical(segmentFacts({ ...native, segments: cycle.session.segments })) !==
