@@ -6,6 +6,7 @@ import {
 import { parseDataText, type AppData } from './recordCodec';
 import {
   DAY_MS,
+  computeCycle,
   closeForNextSleep,
   validUnknownIntervals,
   type Cycle,
@@ -279,7 +280,188 @@ export interface ResumeChoice {
   knownThroughMs?: number;
   /** Resolve additional overlapping historic cycles explicitly in favor of incoming data. */
   discardConflictingCycleIds?: string[];
+  /** Explicit decisions tied to the original facts shown to the user. */
+  factAdjustments?: MigrationCycleAdjustment[];
 }
+export type MigrationSegmentAdjustment =
+  | { id: string; action: 'keep' | 'checkpoint' }
+  | { id: string; action: 'correct'; startAtMs: number; endAtMs: number; note: string };
+export interface MigrationCycleAdjustment {
+  original: Cycle;
+  sleepAtMs?: number;
+  wakeAtMs?: number;
+  /** Required for retaining a formerly active local cycle as history. */
+  closedAtMs?: number;
+  segments: MigrationSegmentAdjustment[];
+  unknownIntervals?: { id: string; startAtMs: number; endAtMs: number }[];
+}
+
+/** Same conflict pool for preview and editor, including history omitted by overwrite. */
+export function migrationConflictFacts(
+  current: AppData,
+  live: LiveState | null,
+  backup: RestoreBackup,
+  cycleId: string,
+  asOfMs: number,
+): { source: Cycle; conflicts: Cycle[] } | undefined {
+  const source = backup.cycles.find((c) => c.id === cycleId && c.closedAtMs === null);
+  if (!source) return undefined;
+  const freshest = live && live.status !== 'idle' ? applyLiveState(current, live, asOfMs) : current;
+  return {
+    source,
+    conflicts: [
+      ...freshest.cycles,
+      ...backup.cycles.filter((c) => !freshest.cycles.some((local) => local.id === c.id)),
+    ].filter(
+      (c) =>
+        c.id !== cycleId && c.sleepAtMs < asOfMs && (c.closedAtMs ?? asOfMs) > source.sleepAtMs,
+    ),
+  };
+}
+
+function sameMigrationFacts(a: Cycle, b: Cycle): boolean {
+  return JSON.stringify({ ...a, updatedAtMs: 0 }) === JSON.stringify({ ...b, updatedAtMs: 0 });
+}
+
+/** Fill only the edited cycle's unattributed spans with unknown, never with guessed awake time. */
+function withMigrationUnknown(c: Cycle, horizon: number): Cycle {
+  const spans = [
+    ...(c.session?.segments ?? []).map((s) => ({
+      startAtMs: s.startAtMs,
+      endAtMs: s.endAtMs || horizon,
+    })),
+    ...(c.unknownIntervals ?? []).map((u) => ({
+      startAtMs: u.startAtMs,
+      endAtMs: u.endAtMs ?? horizon,
+    })),
+  ].sort((a, b) => a.startAtMs - b.startAtMs);
+  const unknown = [...(c.unknownIntervals ?? [])];
+  let cursor = c.wakeAtMs;
+  for (const span of [...spans, { startAtMs: horizon, endAtMs: horizon }]) {
+    if (span.startAtMs < cursor || span.endAtMs > horizon || span.endAtMs < span.startAtMs)
+      throw new Error('修正后的段、睡眠或待确认时间相交或越界');
+    if (span.startAtMs > cursor)
+      unknown.push({
+        id: `${c.id}:migration-edit:${cursor}`,
+        cycleId: c.id,
+        startAtMs: cursor,
+        endAtMs: span.startAtMs,
+        reason: 'migration-gap',
+      });
+    cursor = span.endAtMs;
+  }
+  return { ...c, unknownIntervals: unknown.sort((a, b) => a.startAtMs - b.startAtMs) };
+}
+
+function adjustMigrationCycle(
+  c: Cycle,
+  edit: MigrationCycleAdjustment,
+  asOfMs: number,
+  incoming: boolean,
+  horizon: number,
+): Cycle {
+  if (!sameMigrationFacts(c, edit.original)) throw new Error('冲突原事实已变化，请重新核对');
+  const sleepAtMs = edit.sleepAtMs ?? c.sleepAtMs;
+  const wakeAtMs = edit.wakeAtMs ?? c.wakeAtMs;
+  const closedAtMs = incoming ? null : (edit.closedAtMs ?? c.closedAtMs);
+  if (
+    [sleepAtMs, wakeAtMs, closedAtMs ?? horizon].some(
+      (v) => !Number.isSafeInteger(v) || v <= 0 || v > asOfMs,
+    ) ||
+    sleepAtMs >= wakeAtMs ||
+    wakeAtMs > (closedAtMs ?? horizon) ||
+    (!incoming && closedAtMs === null) ||
+    (incoming && edit.closedAtMs !== undefined)
+  )
+    throw new Error('修正后的主睡眠或周期结束时间不合法');
+  const segments: Segment[] = [];
+  const old = c.session?.segments ?? [];
+  if (
+    edit.segments.length !== old.length ||
+    new Set(edit.segments.map((s) => s.id)).size !== old.length
+  )
+    throw new Error('请逐段明确保留、修正或移至检查点');
+  for (const s of old) {
+    const decision = edit.segments.find((d) => d.id === s.id);
+    if (!decision || !['keep', 'correct', 'checkpoint'].includes(decision.action))
+      throw new Error('请逐段明确保留、修正或移至检查点');
+    if (decision.action === 'checkpoint') continue;
+    const updated =
+      decision.action === 'correct'
+        ? { ...s, startAtMs: decision.startAtMs, endAtMs: decision.endAtMs, note: decision.note }
+        : { ...s };
+    if (
+      !Number.isSafeInteger(updated.startAtMs) ||
+      !Number.isSafeInteger(updated.endAtMs) ||
+      updated.startAtMs < wakeAtMs ||
+      updated.startAtMs > (closedAtMs ?? horizon) ||
+      (updated.endAtMs === 0
+        ? !incoming || s.endAtMs !== 0 || decision.action !== 'keep'
+        : updated.endAtMs <= updated.startAtMs || updated.endAtMs > (closedAtMs ?? horizon)) ||
+      typeof updated.note !== 'string'
+    )
+      throw new Error('修正后的段时间不合法；本机开放段须明确结束时间');
+    segments.push(updated);
+  }
+  const originalUnknown = c.unknownIntervals ?? [];
+  const unknown = originalUnknown.map((u) => {
+    const corrected = edit.unknownIntervals?.find((v) => v.id === u.id);
+    const endAtMs = corrected?.endAtMs ?? u.endAtMs;
+    return { ...u, startAtMs: corrected?.startAtMs ?? u.startAtMs, endAtMs };
+  });
+  if (
+    (edit.unknownIntervals ?? []).some((u) => !originalUnknown.some((v) => v.id === u.id)) ||
+    !validUnknownIntervals(unknown) ||
+    unknown.some((u) => u.startAtMs < wakeAtMs || (!incoming && u.endAtMs === null))
+  )
+    throw new Error('待确认时间修正不合法；本机开放待确认范围须明确结束');
+  const boundary = c.reviewBoundary;
+  if (
+    boundary?.confirmations.some(
+      (v) => v.startAtMs < wakeAtMs || v.endAtMs > (closedAtMs ?? horizon),
+    )
+  )
+    throw new Error('修正时间与已确认边界冲突');
+  const changedWake = wakeAtMs !== c.wakeAtMs;
+  if (incoming && boundary && changedWake && boundary.limitAtMs <= wakeAtMs)
+    throw new Error('新起床时间已超出原安全边界，请先核对周期');
+  const result: Cycle = {
+    ...c,
+    sleepAtMs,
+    wakeAtMs,
+    ...computeCycle({ sleepAtMs, wakeAtMs }),
+    closedAtMs,
+    ...(!incoming ? { lifecycle: 'closed' as const } : {}),
+    ...(boundary && changedWake
+      ? {
+          reviewBoundary: {
+            ...boundary,
+            limitAtMs: Math.min(
+              boundary.limitAtMs,
+              Math.max(
+                wakeAtMs + DAY_MS,
+                ...boundary.confirmations.map((v) => v.resumeAtMs + DAY_MS / 2),
+              ),
+            ),
+          },
+        }
+      : {}),
+    unknownIntervals: unknown,
+    session: c.session
+      ? {
+          ...c.session,
+          status: segments.some((s) => s.endAtMs === 0) ? 'running' : 'ended',
+          startedAtMs: Math.max(c.session.startedAtMs, wakeAtMs),
+          segments: segments
+            .sort((a, b) => a.startAtMs - b.startAtMs)
+            .map((s, i) => ({ ...s, seq: i + 1 })),
+        }
+      : null,
+    updatedAtMs: asOfMs,
+  };
+  return withMigrationUnknown(result, closedAtMs ?? horizon);
+}
+
 export interface RestorePlan {
   before: AppData;
   /** Includes freshest native facts, even if not mirrored before preview. */
@@ -360,13 +542,23 @@ export function previewRestore(
       },
     };
   }
-  if (active && choice?.localConflict !== 'backup')
-    throw new Error('本机还有未结束周期，请明确确认使用备份事实替换');
+  if (
+    active &&
+    choice?.localConflict !== 'backup' &&
+    !choice?.factAdjustments?.some((a) => a.original.id === active && active !== choice.cycleId)
+  )
+    throw new Error('本机还有未结束周期，请明确确认使用备份事实替换或逐段修正');
   if (intent.currentMode === 'no-resume') return plan;
   if (!choice) throw new Error('请选择并确认备份周期');
-  const source = backup.cycles.find((c) => c.id === choice.cycleId && c.closedAtMs === null);
-  if (!source?.session || (backup.complete && backup.timerState?.cycleId !== source.id))
+  const originalSource = backup.cycles.find(
+    (c) => c.id === choice.cycleId && c.closedAtMs === null,
+  );
+  if (
+    !originalSource?.session ||
+    (backup.complete && backup.timerState?.cycleId !== originalSource.id)
+  )
     throw new Error('备份没有可接续的周期');
+  let source = { ...originalSource, session: originalSource.session };
   const matching = current.cycles.find((c) => c.id === source.id);
   if (
     matching &&
@@ -378,6 +570,72 @@ export function previewRestore(
     )
   )
     throw new Error('本机有同 ID 周期，不能拼接不同设备记录');
+  const sourceEdited = choice.factAdjustments?.find((a) => a.original.id === choice.cycleId);
+  const facts = migrationConflictFacts(current, live, backup, choice.cycleId, asOfMs)!;
+  const permitted = new Map([facts.source, ...facts.conflicts].map((c) => [c.id, c]));
+  const adjustments = new Map<string, Cycle>();
+  if (choice.factAdjustments?.length) {
+    if (
+      active &&
+      active !== source.id &&
+      facts.conflicts.some((c) => c.id === active) &&
+      !choice.factAdjustments.some((a) => a.original.id === active) &&
+      !choice.discardConflictingCycleIds?.includes(active)
+    )
+      throw new Error('请明确选择本机相交周期的整周期处置或逐段修正');
+    if (
+      !facts.conflicts.length ||
+      (matching &&
+        sourceEdited &&
+        choice.localConflict !== 'backup' &&
+        !sameMigrationFacts(matching, source))
+    )
+      throw new Error('同 ID 周期不能拼接；逐段修正仅用于异 ID 相交周期');
+    for (const edit of choice.factAdjustments) {
+      const original = permitted.get(edit.original.id);
+      if (
+        !original ||
+        adjustments.has(original.id) ||
+        choice.discardConflictingCycleIds?.includes(original.id)
+      )
+        throw new Error('逐段修正对象不合法或重复选择');
+      const incoming = original.id === source.id;
+      const last = Math.max(
+        original.wakeAtMs,
+        ...(original.session?.segments ?? []).map((s) => s.endAtMs || s.startAtMs),
+      );
+      const trustedCapture =
+        !backup.timerState?.clockAnomaly &&
+        backup.capturedAtMs !== undefined &&
+        backup.capturedAtMs >= last &&
+        backup.capturedAtMs <= asOfMs
+          ? backup.capturedAtMs
+          : last;
+      const observation = Math.max(
+        last,
+        Math.min(
+          choice.knownThroughMs ?? trustedCapture,
+          asOfMs,
+          original.reviewBoundary?.limitAtMs ?? original.wakeAtMs + DAY_MS,
+          ...(original.unknownIntervals ?? [])
+            .filter((u) => u.endAtMs === null)
+            .map((u) => u.startAtMs),
+        ),
+      );
+      const adjusted = adjustMigrationCycle(
+        original,
+        edit,
+        asOfMs,
+        incoming,
+        incoming ? observation : asOfMs,
+      );
+      adjustments.set(original.id, adjusted);
+    }
+    if (sourceEdited) {
+      const adjusted = adjustments.get(source.id)!;
+      source = { ...adjusted, session: adjusted.session! };
+    }
+  }
   // A local active cycle overlaps the incoming cycle's observation horizon.
   // Explicit backup selection replaces the conflicting whole cycle, not its
   // segments; the immutable checkpoint preserves the original local facts.
@@ -401,9 +659,14 @@ export function previewRestore(
       c.id !== source.id &&
       c.id !== active &&
       c.sleepAtMs < asOfMs &&
-      (c.closedAtMs ?? asOfMs) > source.sleepAtMs,
+      ((c.closedAtMs ?? asOfMs) > source.sleepAtMs ||
+        facts.conflicts.some((original) => original.id === c.id)),
   );
-  if (otherConflicts.some((c) => !choice.discardConflictingCycleIds?.includes(c.id)))
+  if (
+    otherConflicts.some(
+      (c) => !choice.discardConflictingCycleIds?.includes(c.id) && !adjustments.has(c.id),
+    )
+  )
     throw new Error(
       `其他周期与备份时间相交，请先确认：${otherConflicts.map((c) => c.id).join('、')}`,
     );
@@ -414,16 +677,37 @@ export function previewRestore(
         (c) =>
           c.id !== source.id &&
           c.id !== active &&
+          !adjustments.has(c.id) &&
           !otherConflicts.some((other) => other.id === c.id),
       ),
-      ...(retainedLocal ? [retainedLocal] : []),
+      ...(retainedLocal && !adjustments.has(retainedLocal.id) ? [retainedLocal] : []),
+      ...[...adjustments.values()].filter((c) => c.id !== source.id),
       source,
     ],
   };
+  if (adjustments.size) {
+    // Compare entire occupied cycle horizons, including inferred pauses and unknowns.
+    // Do not allow a correction to overlap another retained record, even outside the original pool.
+    const editedIds = new Set([...adjustments.keys(), source.id]);
+    const cycleList = selectedHistory.cycles;
+    for (let i = 0; i < cycleList.length; i++) {
+      const a = cycleList[i];
+      for (const b of cycleList.slice(i + 1)) {
+        if (
+          (editedIds.has(a.id) || editedIds.has(b.id)) &&
+          a.sleepAtMs < (b.closedAtMs ?? asOfMs) &&
+          b.sleepAtMs < (a.closedAtMs ?? asOfMs)
+        )
+          throw new Error(`修正后的周期仍有时间相交：${a.id}、${b.id}`);
+      }
+    }
+  }
   const captured = backup.capturedAtMs;
   const lastFact = Math.max(
     source.wakeAtMs,
+    originalSource.wakeAtMs,
     ...source.session.segments.map((s) => s.endAtMs || s.startAtMs),
+    ...originalSource.session.segments.map((s) => s.endAtMs || s.startAtMs),
   );
   if (lastFact > asOfMs) throw new Error('备份含未来事实，请校时后重试');
   const clockUncertain = Boolean(
@@ -442,6 +726,7 @@ export function previewRestore(
   const gap = asOfMs - knownUntil;
   const quick = Boolean(
     backup.complete &&
+    adjustments.size === 0 &&
     choice.knownThroughMs === undefined &&
     backup.timerState?.status === 'running' &&
     !clockUncertain &&
@@ -508,6 +793,14 @@ export function previewRestore(
   segments.forEach((s, index) => {
     s.seq = index + 1;
   });
+  // After portable reconstruction, revalidate the edited source's actual final
+  // timeline (including the new gap and the newly opened local segment).
+  const finalUnknown = sourceEdited
+    ? withMigrationUnknown(
+        { ...source, session: { ...source.session, segments }, unknownIntervals: unknown },
+        asOfMs,
+      ).unknownIntervals!
+    : unknown;
   const nativeCandidate: LiveState = {
     cycleId: source.id,
     sleepAtMs: source.sleepAtMs,
@@ -520,7 +813,7 @@ export function previewRestore(
     clockAnomaly: false,
     segments,
     lifecycle: needsReview ? 'needs-review' : 'active',
-    unknownIntervals: unknown,
+    unknownIntervals: finalUnknown,
     reviewBoundary: {
       limitAtMs: limit,
       ...(needsReview

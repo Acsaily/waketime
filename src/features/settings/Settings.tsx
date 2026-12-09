@@ -4,12 +4,140 @@ import type { AppApi, DeviceInfo } from '../../application/index';
 import { ExportPanel } from './Export';
 import {
   categoryConflicts,
+  migrationConflictFacts,
+  type MigrationCycleAdjustment,
   type RestoreBackup,
   type CategoryResolutions,
   type RestorePlan,
 } from '../../application/index';
 
 type Message = { text: string; error: boolean } | null;
+type MigrationCycle = MigrationCycleAdjustment['original'];
+const showTime = (ms: number | null) => (ms ? new Date(ms).toLocaleString() : '开放');
+const localTimeInput = (ms: number) => {
+  const d = new Date(ms);
+  return new Date(ms - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 23);
+};
+
+function MigrationFactEditor({
+  edit,
+  busy,
+  onChange,
+}: {
+  edit: MigrationCycleAdjustment;
+  busy: boolean;
+  onChange: (edit: MigrationCycleAdjustment) => void;
+}) {
+  const c = edit.original;
+  const timeField = (
+    label: string,
+    original: number | null,
+    value: number | undefined,
+    change: (ms: number) => void,
+  ) => (
+    <label className="field">
+      {label}（原：{showTime(original)}）
+      <input
+        type="datetime-local"
+        step="0.001"
+        disabled={busy}
+        value={value ? localTimeInput(value) : ''}
+        onChange={(e) => change(e.target.value ? new Date(e.target.value).getTime() : 0)}
+      />
+    </label>
+  );
+  return (
+    <div className="field">
+      {timeField('入睡', c.sleepAtMs, edit.sleepAtMs ?? c.sleepAtMs, (sleepAtMs) =>
+        onChange({ ...edit, sleepAtMs }),
+      )}
+      {timeField('起床', c.wakeAtMs, edit.wakeAtMs ?? c.wakeAtMs, (wakeAtMs) =>
+        onChange({ ...edit, wakeAtMs }),
+      )}
+      {edit.closedAtMs !== undefined &&
+        timeField('周期结束', c.closedAtMs, edit.closedAtMs, (closedAtMs) =>
+          onChange({ ...edit, closedAtMs }),
+        )}
+      {(c.session?.segments ?? []).map((s) => {
+        const decision = edit.segments.find((v) => v.id === s.id);
+        const replace = (value: MigrationCycleAdjustment['segments'][number]) =>
+          onChange({ ...edit, segments: [...edit.segments.filter((v) => v.id !== s.id), value] });
+        return (
+          <div className="field" key={s.id}>
+            <span>
+              {showTime(s.startAtMs)} — {showTime(s.endAtMs)} · {s.category ?? '未分类'} ·{' '}
+              {s.note || '无备注'}
+            </span>
+            <label className="field">
+              处置此段
+              <select
+                disabled={busy}
+                value={decision?.action ?? ''}
+                onChange={(e) => {
+                  const action = e.target.value;
+                  if (action === 'correct')
+                    replace({
+                      id: s.id,
+                      action,
+                      startAtMs: s.startAtMs,
+                      endAtMs: s.endAtMs,
+                      note: s.note,
+                    });
+                  else if (action === 'keep' || action === 'checkpoint')
+                    replace({ id: s.id, action });
+                  else onChange({ ...edit, segments: edit.segments.filter((v) => v.id !== s.id) });
+                }}
+              >
+                <option value="">请选择</option>
+                <option value="keep">原样保留</option>
+                <option value="correct">修正时间或备注</option>
+                <option value="checkpoint">仅保留于恢复原档</option>
+              </select>
+            </label>
+            {decision?.action === 'correct' && (
+              <>
+                {timeField('新开始', s.startAtMs, decision.startAtMs, (startAtMs) =>
+                  replace({ ...decision, startAtMs }),
+                )}
+                {timeField('新结束', s.endAtMs, decision.endAtMs, (endAtMs) =>
+                  replace({ ...decision, endAtMs }),
+                )}
+                <label className="field">
+                  新备注
+                  <input
+                    disabled={busy}
+                    value={decision.note}
+                    onChange={(e) => replace({ ...decision, note: e.target.value })}
+                  />
+                </label>
+              </>
+            )}
+          </div>
+        );
+      })}
+      {(c.unknownIntervals ?? []).map((u) => {
+        const adjusted = edit.unknownIntervals?.find((v) => v.id === u.id);
+        const start = adjusted?.startAtMs ?? u.startAtMs;
+        const end = adjusted?.endAtMs ?? u.endAtMs ?? 0;
+        const replace = (startAtMs: number, endAtMs: number) =>
+          onChange({
+            ...edit,
+            unknownIntervals: [
+              ...(edit.unknownIntervals ?? []).filter((v) => v.id !== u.id),
+              { id: u.id, startAtMs, endAtMs },
+            ],
+          });
+        return (
+          <div className="field" key={u.id}>
+            <span>待确认 · {u.reason}</span>
+            {timeField('待确认开始', u.startAtMs, start, (ms) => replace(ms, end))}
+            {timeField('待确认结束', u.endAtMs, end, (ms) => replace(start, ms))}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
 
 export function Settings({ api }: { api: AppApi }) {
   const { data, updateSettings } = api;
@@ -24,7 +152,25 @@ export function Settings({ api }: { api: AppApi }) {
   const [resumeId, setResumeId] = useState('');
   const [knownThrough, setKnownThrough] = useState('');
   const [discardConflicts, setDiscardConflicts] = useState<string[]>([]);
+  const [factAdjustments, setFactAdjustments] = useState<MigrationCycleAdjustment[]>([]);
   const [resumePlan, setResumePlan] = useState<RestorePlan | null>(null);
+  const migrationFacts =
+    pendingRestore && resumeId && resumeId !== ':none'
+      ? migrationConflictFacts(data, api.live, pendingRestore, resumeId, api.now)
+      : undefined;
+  const changeAdjustment = (edit: MigrationCycleAdjustment) => {
+    setFactAdjustments((previous) => [
+      ...previous.filter((a) => a.original.id !== edit.original.id),
+      edit,
+    ]);
+    setResumePlan(null);
+  };
+  const startAdjustment = (c: MigrationCycle, incoming: boolean) =>
+    changeAdjustment({
+      original: c,
+      ...(!incoming ? { closedAtMs: c.closedAtMs ?? 0 } : {}),
+      segments: [],
+    });
   const [resumeHistoryMode, setResumeHistoryMode] = useState<'merge' | 'overwrite'>('merge');
   const conflicts = pendingRestore
     ? categoryConflicts(data.settings.categories, pendingRestore.categories)
@@ -69,6 +215,7 @@ export function Settings({ api }: { api: AppApi }) {
       setResumeId('');
       setKnownThrough('');
       setDiscardConflicts([]);
+      setFactAdjustments([]);
       const backup = await api.readRestoreFile(file);
       setResolutions({});
       setPendingRestore(backup);
@@ -88,7 +235,9 @@ export function Settings({ api }: { api: AppApi }) {
       if (resumeId) {
         const localConflict =
           resumeId !== ':none' &&
-          ((api.live?.status !== 'idle' && Boolean(api.live?.cycleId)) ||
+          ((api.live?.status !== 'idle' &&
+            Boolean(api.live?.cycleId) &&
+            !factAdjustments.some((a) => a.original.id === api.live?.cycleId)) ||
             api.data.cycles.some((c) => c.id === resumeId && c.lifecycle !== 'needs-review'));
         if (
           localConflict &&
@@ -97,6 +246,7 @@ export function Settings({ api }: { api: AppApi }) {
           )
         )
           return '已取消，保留本机记录';
+        setResumePlan(null);
         const plan = await api.previewRestore(
           pendingRestore,
           { historyMode: mode, currentMode: resumeId === ':none' ? 'no-resume' : 'resume-backup' },
@@ -108,6 +258,7 @@ export function Settings({ api }: { api: AppApi }) {
                 confirmGapAwake: false,
                 ...(knownThrough ? { knownThroughMs: new Date(knownThrough).getTime() } : {}),
                 discardConflictingCycleIds: discardConflicts,
+                factAdjustments,
                 ...(localConflict ? { localConflict: 'backup' as const } : {}),
               },
         );
@@ -432,6 +583,7 @@ export function Settings({ api }: { api: AppApi }) {
                   onChange={(e) => {
                     setResumeId(e.target.value);
                     setDiscardConflicts([]);
+                    setFactAdjustments([]);
                     setKnownThrough('');
                     setResumePlan(null);
                   }}
@@ -466,49 +618,89 @@ export function Settings({ api }: { api: AppApi }) {
                       />
                     </label>
                   )}
-                {resumeId &&
-                  resumeId !== ':none' &&
-                  (() => {
-                    const chosen = pendingRestore.cycles.find((c) => c.id === resumeId);
-                    if (!chosen) return null;
-                    const pool = [
-                      ...data.cycles,
-                      ...pendingRestore.cycles.filter(
-                        (c) => !data.cycles.some((local) => local.id === c.id),
-                      ),
-                    ];
-                    return pool
-                      .filter(
-                        (c) =>
-                          c.id !== resumeId &&
-                          c.id !== api.live?.cycleId &&
-                          c.sleepAtMs < api.now &&
-                          (c.closedAtMs ?? api.now) > chosen.sleepAtMs,
-                      )
-                      .map((c) => (
-                        <label className="field" key={c.id}>
+                {migrationFacts && migrationFacts.conflicts.length > 0 && (
+                  <div className="field">
+                    <p className="hint">
+                      相交周期须先处理。可选整个备份周期，或修正双方边界及每一段；未被事实覆盖的修正空档保留待确认。
+                    </p>
+                    {[...migrationFacts.conflicts, migrationFacts.source].map((c) => {
+                      const incoming = c.id === resumeId;
+                      const edit = factAdjustments.find((a) => a.original.id === c.id);
+                      const removeEdit = () =>
+                        setFactAdjustments((previous) =>
+                          previous.filter((a) => a.original.id !== c.id),
+                        );
+                      return (
+                        <div className="field" key={c.id}>
+                          <strong>
+                            {incoming
+                              ? '接续备份'
+                              : data.cycles.some((v) => v.id === c.id) || api.live?.cycleId === c.id
+                                ? '本机相交'
+                                : '备份相交'}
+                            周期 {c.id}
+                          </strong>
                           <span>
-                            相交周期 {c.id} · {new Date(c.sleepAtMs).toLocaleString()} ·{' '}
-                            {c.session?.segments.length ?? 0} 段
+                            主睡眠：{showTime(c.sleepAtMs)} — {showTime(c.wakeAtMs)} · 结束：
+                            {showTime(c.closedAtMs)}
                           </span>
                           <span>
-                            <input
-                              type="checkbox"
-                              checked={discardConflicts.includes(c.id)}
+                            {c.session?.status === 'running' ? '运行中' : '暂停/历史'} ·{' '}
+                            {c.session?.segments.length ?? 0} 段 · {c.unknownIntervals?.length ?? 0}{' '}
+                            个待确认
+                          </span>
+                          <label className="field">
+                            周期处置
+                            <select
+                              disabled={busy}
+                              value={
+                                edit
+                                  ? 'edit'
+                                  : incoming
+                                    ? 'keep'
+                                    : discardConflicts.includes(c.id)
+                                      ? 'discard'
+                                      : ''
+                              }
                               onChange={(e) => {
-                                setDiscardConflicts(
-                                  e.target.checked
-                                    ? [...discardConflicts, c.id]
-                                    : discardConflicts.filter((id) => id !== c.id),
+                                setDiscardConflicts((previous) =>
+                                  e.target.value === 'discard'
+                                    ? [...previous.filter((id) => id !== c.id), c.id]
+                                    : previous.filter((id) => id !== c.id),
                                 );
+                                if (e.target.value === 'edit') startAdjustment(c, incoming);
+                                else removeEdit();
                                 setResumePlan(null);
                               }}
-                            />{' '}
-                            选择备份事实，原本机事实保留在检查点
-                          </span>
-                        </label>
-                      ));
-                  })()}
+                            >
+                              {!incoming && <option value="">请选择</option>}
+                              {incoming ? (
+                                <option value="keep">保留整个备份周期</option>
+                              ) : (
+                                <option value="discard">选择备份事实（此周期仅保留原档）</option>
+                              )}
+                              <option value="edit">逐段保留或修正</option>
+                            </select>
+                          </label>
+                          {edit ? (
+                            <MigrationFactEditor
+                              edit={edit}
+                              busy={busy}
+                              onChange={changeAdjustment}
+                            />
+                          ) : (
+                            (c.session?.segments ?? []).map((s) => (
+                              <span key={s.id}>
+                                {showTime(s.startAtMs)} — {showTime(s.endAtMs)} ·{' '}
+                                {s.category ?? '未分类'} · {s.note || '无备注'}
+                              </span>
+                            ))
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
                 {resumeId && (
                   <p className="hint">
                     备份与本机之间未记录的时间保留为待确认，不会计入清醒或睡眠。
@@ -530,6 +722,43 @@ export function Settings({ api }: { api: AppApi }) {
                     </span>
                   ))}
                 </p>
+                {factAdjustments.map(({ original }) => {
+                  const revised = resumePlan.candidate.cycles.find((c) => c.id === original.id);
+                  if (!revised) return null;
+                  return (
+                    <div key={original.id} className="field">
+                      <strong>修正结果 · {original.id}</strong>
+                      <span>
+                        主睡眠：{showTime(original.sleepAtMs)} — {showTime(original.wakeAtMs)} →{' '}
+                        {showTime(revised.sleepAtMs)} — {showTime(revised.wakeAtMs)}
+                      </span>
+                      <span>
+                        周期结束：{showTime(original.closedAtMs)} → {showTime(revised.closedAtMs)}
+                      </span>
+                      {(original.session?.segments ?? []).map((s) => {
+                        const next = revised.session?.segments.find((v) => v.id === s.id);
+                        return (
+                          <div key={s.id} className="field">
+                            <span>
+                              原：{showTime(s.startAtMs)} — {showTime(s.endAtMs)} ·{' '}
+                              {s.note || '无备注'}
+                            </span>
+                            <span>
+                              {next
+                                ? `新：${showTime(next.startAtMs)} — ${showTime(next.endAtMs)} · ${next.note || '无备注'}`
+                                : '仅保留于原档'}
+                            </span>
+                          </div>
+                        );
+                      })}
+                      {revised.unknownIntervals?.map((u) => (
+                        <span key={u.id}>
+                          待确认：{showTime(u.startAtMs)} — {showTime(u.endAtMs)}
+                        </span>
+                      ))}
+                    </div>
+                  );
+                })}
                 <button
                   className="btn primary"
                   disabled={busy}
@@ -567,7 +796,9 @@ export function Settings({ api }: { api: AppApi }) {
                             cycleId: resumeId,
                             confirmGapAwake: true,
                             discardConflictingCycleIds: discardConflicts,
-                            ...(api.live?.cycleId ||
+                            factAdjustments,
+                            ...((api.live?.cycleId &&
+                              !factAdjustments.some((a) => a.original.id === api.live?.cycleId)) ||
                             api.data.cycles.some(
                               (c) => c.id === resumeId && c.lifecycle !== 'needs-review',
                             )

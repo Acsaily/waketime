@@ -344,6 +344,32 @@ describe('application coordination without React', () => {
     expect(plan.nativeCandidate?.unknownIntervals).toMatchObject([{ startAtMs: T, endAtMs: null }]);
     expect(plan.candidate.cycles[0].session?.id).toBe(plan.nativeCandidate?.sessionId);
   });
+  it('reassigns previously global unknown to newly recorded cycle without duplicating attribution', async () => {
+    const initial: AppData = {
+      ...defaultData(),
+      unknownIntervals: [
+        {
+          id: 'global',
+          cycleId: null,
+          startAtMs: T - 10 * H,
+          endAtMs: null,
+          reason: 'missed-recording',
+        },
+      ],
+    };
+    const f = fixture({ native: false, initial });
+    await f.app.initialize();
+    const plan = await f.app.previewReconstruction([
+      { sleepAtMs: T - 8 * H, wakeAtMs: T, kind: 'main' },
+    ]);
+    expect(plan.candidate.unknownIntervals).toMatchObject([
+      { id: 'global', startAtMs: T - 10 * H, endAtMs: T - 8 * H },
+    ]);
+    expect(plan.candidate.cycles[0].unknownIntervals).toMatchObject([
+      { startAtMs: T, endAtMs: null },
+    ]);
+    expect(plan.checkpoint.unknownIntervals).toEqual(initial.unknownIntervals);
+  });
   it('initializes only once, publishes migration then native mirror and supplies stable snapshots', async () => {
     const f = fixture();
     const prev = f.app.getSnapshot();

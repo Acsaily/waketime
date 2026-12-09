@@ -1,19 +1,121 @@
 import type { Cycle, Segment, SleepMetrics, UnconfirmedInterval } from './model';
 import { categoryOf } from './segments';
 import { normalizeAttribution } from './attribution';
-import { computeCycle, cycleIdFor, validateSleepInput } from './time';
+import { computeCycle, cycleIdFor, validateSleepInput, DAY_MS } from './time';
 import { uniqueCycleId } from './cycleIds';
+
+type RetainedPart = 'before' | 'after';
+
+interface SegmentResolution {
+  cycleId: string;
+  segmentId: string;
+  notePart?: RetainedPart;
+}
 
 export interface SleepBackfillInput {
   sleepAtMs: number;
   wakeAtMs: number;
   kind: 'main' | 'nap';
   metrics?: SleepMetrics;
-  /** Explicitly allow cutting this specific fact in favor of supplied sleep. */
+  /** Legacy single-input acknowledgement; new callers should scope decisions to the cycle. */
   resolvedSegmentIds?: string[];
+  segmentResolutions?: SegmentResolution[];
+  /** Explicitly replace an old main sleep fully covered by the new main sleep. */
+  resolvedMainCycleIds?: string[];
 }
 
-/** Pure deterministic preview. Explicit facts are conflicts, even without a note. */
+interface FactDetail {
+  inputIndex: number;
+  cycleId: string;
+  segmentId?: string;
+  startAtMs: number;
+  endAtMs: number;
+  note: string;
+  category?: string;
+  retainedParts: RetainedPart[];
+  kind: 'segment' | 'main-sleep';
+  resolvable: boolean;
+}
+
+function effectiveFacts(cycle: Cycle, asOfMs: number) {
+  const attribution = normalizeAttribution(cycle, cycle.unknownIntervals ?? [], asOfMs);
+  // Keep each recorded unknown fact and reason. The union is only the
+  // effective attribution projection; it is not a replacement for those IDs.
+  const recorded = (cycle.unknownIntervals ?? [])
+    .filter((u) => u.cycleId === cycle.id)
+    .map((u) => ({
+      ...u,
+      startAtMs: Math.max(u.startAtMs, attribution.start),
+      endAtMs:
+        u.endAtMs === null && cycle.closedAtMs === null
+          ? null
+          : Math.min(u.endAtMs ?? attribution.end, attribution.end),
+    }))
+    .filter(
+      (u) =>
+        (u.endAtMs ?? attribution.end) > u.startAtMs ||
+        (u.endAtMs === null && u.startAtMs === attribution.end),
+    );
+  const generated: UnconfirmedInterval[] = [];
+  for (const span of attribution.unknownSpans) {
+    let cursor = span.startAtMs;
+    const add = (stop: number) => {
+      if (stop <= cursor) return;
+      generated.push({
+        id: `${cycle.id}:reconstruction-unknown:${cursor}`,
+        cycleId: cycle.id,
+        startAtMs: cursor,
+        endAtMs: stop === asOfMs && cycle.closedAtMs === null ? null : stop,
+        reason: 'missed-recording',
+      });
+    };
+    for (const u of [...recorded].sort((a, b) => a.startAtMs - b.startAtMs)) {
+      if ((u.endAtMs ?? attribution.end) <= cursor || u.startAtMs >= span.endAtMs) continue;
+      add(u.startAtMs);
+      cursor = Math.max(cursor, u.endAtMs ?? attribution.end);
+    }
+    add(span.endAtMs);
+  }
+  const unknown = [...recorded, ...generated].sort((a, b) => a.startAtMs - b.startAtMs);
+  // The unknown projection terminates an old open tail, not a closed recorded fact.
+  const segments = (cycle.session?.segments ?? [])
+    .map((s) => {
+      if (s.endAtMs !== 0) return s;
+      const firstUnknown = unknown.find((u) => (u.endAtMs ?? asOfMs) > s.startAtMs);
+      return firstUnknown ? { ...s, endAtMs: Math.max(s.startAtMs, firstUnknown.startAtMs) } : s;
+    })
+    .filter((s) => s.endAtMs === 0 || s.endAtMs > s.startAtMs);
+  return { cycle, segments, unknown };
+}
+
+const numbered = (segments: Segment[]) => segments.map((s, i) => ({ ...s, seq: i + 1 }));
+
+function needsResolution(s: Segment, cycleId: string) {
+  if (categoryOf(s) === 'sleep' || s.confirmation === 'confirmed' || s.origin === 'explicit')
+    return true;
+  const syntheticWakeGap =
+    s.id === `${cycleId}:wake-gap` &&
+    s.source === 'app' &&
+    categoryOf(s) === 'unclassified' &&
+    s.note === '起床后未记录（补齐）';
+  return !['inferred', 'system-gap'].includes(s.origin ?? 'legacy') && !syntheticWakeGap;
+}
+
+function availableParts(
+  s: Segment,
+  start: number,
+  end: number,
+  asOfMs: number,
+  kind: SleepBackfillInput['kind'],
+): RetainedPart[] {
+  const parts: RetainedPart[] = [];
+  if (s.startAtMs < start) parts.push('before');
+  if ((s.endAtMs || asOfMs) > end || (kind === 'nap' && s.endAtMs === 0 && end === asOfMs))
+    parts.push('after');
+  return parts;
+}
+
+/** Pure deterministic preview; no writes, including on a partially resolved batch. */
 export function planReconstruction(
   cycles: readonly Cycle[],
   inputs: readonly SleepBackfillInput[],
@@ -22,8 +124,13 @@ export function planReconstruction(
   const original = [...cycles];
   let result = structuredClone(original);
   const conflicts: string[] = [];
-  const sorted = [...inputs].sort((a, b) => a.sleepAtMs - b.sleepAtMs);
-  for (const [index, input] of sorted.entries()) {
+  const conflictDetails: FactDetail[] = [];
+  const noteChoices: FactDetail[] = [];
+  const reservedCycles = original.map(({ id }) => ({ id }));
+  const sorted = inputs
+    .map((input, inputIndex) => ({ input, inputIndex }))
+    .sort((a, b) => a.input.sleepAtMs - b.input.sleepAtMs);
+  for (const [index, { input, inputIndex }] of sorted.entries()) {
     const { sleepAtMs: start, wakeAtMs: end } = input;
     if (
       !Number.isSafeInteger(start) ||
@@ -31,90 +138,134 @@ export function planReconstruction(
       end <= start ||
       end > asOfMs ||
       (input.kind === 'main' && validateSleepInput(input, asOfMs)) ||
-      (index > 0 && sorted[index - 1].wakeAtMs > start)
+      (input.kind !== 'main' && input.kind !== 'nap') ||
+      (index > 0 && sorted[index - 1].input.wakeAtMs > start)
     ) {
       conflicts.push('睡眠时间不合法或重叠');
       break;
     }
-    const intersecting = result.filter(
-      (c) => c.sleepAtMs < end && (c.closedAtMs ?? asOfMs) > start,
-    );
-    if (intersecting.some((c) => c.sleepAtMs < end && c.wakeAtMs > start)) {
-      conflicts.push(...intersecting.filter((c) => c.wakeAtMs > start).map((c) => c.id));
+    const intersecting = result
+      .filter(
+        (c) => c.sleepAtMs < end && ((c.closedAtMs ?? asOfMs) > start || c.closedAtMs === null),
+      )
+      .sort((a, b) => a.sleepAtMs - b.sleepAtMs);
+    const facts = intersecting.map((c) => effectiveFacts(c, asOfMs));
+    const beforeParent = intersecting.find((c) => c.wakeAtMs <= start);
+    const lastParent = intersecting.at(-1);
+    if (
+      input.kind === 'nap' &&
+      (intersecting.length !== 1 || !beforeParent || (beforeParent.closedAtMs ?? asOfMs) < end)
+    ) {
+      conflicts.push('补觉必须完整位于一个已有周期的清醒范围内');
       break;
     }
-    if (intersecting.length > 1 || (input.kind === 'nap' && intersecting.length !== 1)) {
-      conflicts.push('跨多个周期的睡眠需要逐项解决');
+    // Old main sleep cannot be silently replaced, nor can a surviving partial
+    // main sleep be reinterpreted as awake/nap or assigned an invented wake time.
+    for (const c of intersecting) {
+      if (c.wakeAtMs <= start) continue;
+      const resolvable = input.kind === 'main' && start <= c.sleepAtMs && c.wakeAtMs <= end;
+      if (!resolvable || !input.resolvedMainCycleIds?.includes(c.id)) {
+        conflicts.push(c.id);
+        conflictDetails.push({
+          inputIndex,
+          cycleId: c.id,
+          startAtMs: c.sleepAtMs,
+          endAtMs: c.wakeAtMs,
+          note: c.sleepMetrics.note ?? '',
+          retainedParts: [],
+          kind: 'main-sleep',
+          resolvable,
+        });
+      }
+    }
+    for (const { cycle, segments } of facts) {
+      for (const s of segments) {
+        if (s.startAtMs >= end || (s.endAtMs || asOfMs) <= start) continue;
+        const retainedParts = availableParts(s, start, end, asOfMs, input.kind);
+        const resolution = input.segmentResolutions?.find(
+          (r) => r.cycleId === cycle.id && r.segmentId === s.id,
+        );
+        const detail: FactDetail = {
+          inputIndex,
+          cycleId: cycle.id,
+          segmentId: s.id,
+          startAtMs: s.startAtMs,
+          endAtMs: s.endAtMs || asOfMs,
+          note: s.note,
+          category: categoryOf(s),
+          retainedParts,
+          kind: 'segment',
+          resolvable: true,
+        };
+        if (s.note && retainedParts.length === 2) noteChoices.push(detail);
+        if (
+          (needsResolution(s, cycle.id) &&
+            !resolution &&
+            !input.resolvedSegmentIds?.includes(s.id)) ||
+          (resolution?.notePart && !retainedParts.includes(resolution.notePart))
+        ) {
+          conflicts.push(s.id);
+          conflictDetails.push(detail);
+        }
+      }
+    }
+    if (conflicts.length) break;
+
+    // Only the first and last affected cycles can have facts outside the new
+    // sleep in a non-overlapping history. Ambiguous existing overlaps are not
+    // automatically merged by this operation.
+    if (
+      intersecting.some((c, i) => i > 0 && (intersecting[i - 1].closedAtMs ?? asOfMs) > c.sleepAtMs)
+    ) {
+      conflicts.push('原周期相互重叠，请先解决原有周期边界');
       break;
     }
-    const parent = intersecting[0];
-    const effectiveUnknown = parent
-      ? normalizeAttribution(parent, parent.unknownIntervals ?? [], asOfMs).unknownSpans.map(
-          (u, i): UnconfirmedInterval => ({
-            id:
-              parent.unknownIntervals?.find((old) => old.startAtMs === u.startAtMs)?.id ??
-              `${parent.id}:reconstruction-unknown:${i}:${u.startAtMs}`,
-            cycleId: parent.id,
-            startAtMs: u.startAtMs,
-            endAtMs: u.endAtMs === asOfMs && parent.closedAtMs === null ? null : u.endAtMs,
-            reason:
-              parent.unknownIntervals?.find(
-                (old) => old.startAtMs <= u.startAtMs && (old.endAtMs ?? asOfMs) > u.startAtMs,
-              )?.reason ?? 'missed-recording',
-          }),
-        )
-      : [];
-    const parts = (parent?.session?.segments ?? []).map((s) => {
-      if (s.endAtMs !== 0) return s;
-      const firstUnknown = effectiveUnknown.find((u) => u.startAtMs >= s.startAtMs);
-      return firstUnknown ? { ...s, endAtMs: firstUnknown.startAtMs } : s;
-    });
-    if (parent) {
-      conflicts.push(
-        ...parts
-          .filter(
-            (s) =>
-              s.startAtMs < end &&
-              (s.endAtMs || asOfMs) > start &&
-              !input.resolvedSegmentIds?.includes(s.id) &&
-              (categoryOf(s) === 'sleep' ||
-                (!['inferred', 'system-gap'].includes(s.origin ?? 'legacy') &&
-                  s.id !== `${parent.id}:wake-gap`)),
-          )
-          .map((s) => s.id),
-      );
-      if (conflicts.length) break;
-    }
-    const id = input.kind === 'main' ? uniqueCycleId(cycleIdFor(end), result) : parent.id;
+    const id =
+      input.kind === 'main' ? uniqueCycleId(cycleIdFor(end), reservedCycles) : beforeParent!.id;
+    if (input.kind === 'main') reservedCycles.push({ id });
     const before: Segment[] = [];
     const after: Segment[] = [];
     const previousUnknown: UnconfirmedInterval[] = [];
     const nextUnknown: UnconfirmedInterval[] = [];
-    for (const s of parts) {
-      if (s.startAtMs < start) before.push({ ...s, endAtMs: Math.min(s.endAtMs || asOfMs, start) });
-      if ((s.endAtMs || asOfMs) > end) {
-        const split = s.startAtMs < start;
-        after.push({
-          ...s,
-          id: split ? `${s.id}:split:${end}` : s.id,
-          startAtMs: Math.max(s.startAtMs, end),
-          ...(split ? { splitFromId: s.splitFromId ?? s.id, note: '' } : {}),
-        });
+    for (const { cycle, segments, unknown } of facts) {
+      for (const s of segments) {
+        const parts = availableParts(s, start, end, asOfMs, input.kind);
+        const split = parts.length === 2;
+        const notePart = split
+          ? (input.segmentResolutions?.find((r) => r.cycleId === cycle.id && r.segmentId === s.id)
+              ?.notePart ?? parts[0])
+          : parts[0];
+        if (parts.includes('before'))
+          before.push({
+            ...s,
+            endAtMs: Math.min(s.endAtMs || asOfMs, start),
+            note: notePart === 'before' ? s.note : '',
+          });
+        // Preserve a live tail unchanged for a nap; for a new main cycle the
+        // tail is frozen at the preview time and needs explicit continuation.
+        if (parts.includes('after'))
+          after.push({
+            ...s,
+            id: split ? `${s.id}:split:${end}` : s.id,
+            startAtMs: Math.max(s.startAtMs, end),
+            ...(split ? { splitFromId: s.splitFromId ?? s.id } : {}),
+            note: notePart === 'after' ? s.note : '',
+          });
+      }
+      for (const u of unknown) {
+        if (u.startAtMs < start)
+          previousUnknown.push({ ...u, endAtMs: Math.min(u.endAtMs ?? asOfMs, start) });
+        if ((u.endAtMs ?? asOfMs) > end || (u.endAtMs === null && end === asOfMs))
+          nextUnknown.push({
+            ...u,
+            id: u.startAtMs < start ? `${u.id}:split:${end}` : u.id,
+            cycleId: id,
+            startAtMs: Math.max(u.startAtMs, end),
+          });
       }
     }
-    for (const u of effectiveUnknown) {
-      if (u.startAtMs < start)
-        previousUnknown.push({ ...u, endAtMs: Math.min(u.endAtMs ?? asOfMs, start) });
-      if ((u.endAtMs ?? asOfMs) > end)
-        nextUnknown.push({
-          ...u,
-          id: u.startAtMs < start ? `${u.id}:split:${end}` : u.id,
-          cycleId: id,
-          startAtMs: Math.max(u.startAtMs, end),
-        });
-    }
-    const numbered = (segments: Segment[]) => segments.map((s, i) => ({ ...s, seq: i + 1 }));
     if (input.kind === 'nap') {
+      const parent = beforeParent!;
       const nap: Segment = {
         id: `${parent.id}:nap:${start}`,
         startAtMs: start,
@@ -126,11 +277,15 @@ export function planReconstruction(
         origin: 'explicit',
         confirmation: 'confirmed',
       };
+      const openUnknown = nextUnknown.find((u) => u.endAtMs === null);
       result = result.map((c) =>
         c.id === parent.id
           ? {
               ...c,
               unknownIntervals: [...previousUnknown, ...nextUnknown],
+              ...(openUnknown && c.reviewBoundary
+                ? { reviewBoundary: { ...c.reviewBoundary, blockedAtMs: openUnknown.startAtMs } }
+                : {}),
               session: {
                 id: c.session?.id ?? `${id}:session`,
                 status: c.session?.status ?? 'ended',
@@ -142,48 +297,53 @@ export function planReconstruction(
           : c,
       );
     } else {
+      const affectedIds = new Set(intersecting.map((c) => c.id));
       const nextExisting = result
-        .filter((c) => c.sleepAtMs >= end)
+        .filter((c) => !affectedIds.has(c.id) && c.sleepAtMs >= end)
         .sort((a, b) => a.sleepAtMs - b.sleepAtMs)[0];
-      const close = parent ? parent.closedAtMs : (nextExisting?.sleepAtMs ?? null);
-      if (!parent && (close === null || Math.min(close, asOfMs) > end))
+      // If the new sleep ends inside an old waking period, inherit its factual
+      // close; otherwise the new waking interval is unknown up to the next cycle.
+      const hasRemainingParent =
+        lastParent && (lastParent.closedAtMs === null || lastParent.closedAtMs >= end);
+      const close = hasRemainingParent ? lastParent.closedAtMs : (nextExisting?.sleepAtMs ?? null);
+      if (!hasRemainingParent && (close === null || close > end))
         nextUnknown.push({
           id: `${id}:backfill-unknown`,
           cycleId: id,
           startAtMs: end,
-          endAtMs: close ?? null,
+          endAtMs: close,
           reason: 'missed-recording',
         });
-      if (close === null && parent && !nextUnknown.some((u) => u.endAtMs === null)) {
+      if (close === null && !nextUnknown.some((u) => u.endAtMs === null)) {
         const last = Math.max(
           end,
           ...after.map((s) => s.endAtMs || asOfMs),
           ...nextUnknown.map((u) => u.endAtMs ?? asOfMs),
         );
-        if (last <= asOfMs)
-          nextUnknown.push({
-            id: `${id}:backfill-unknown`,
-            cycleId: id,
-            startAtMs: last,
-            endAtMs: null,
-            reason: 'missed-recording',
-          });
+        nextUnknown.push({
+          id: `${id}:backfill-unknown`,
+          cycleId: id,
+          startAtMs: last,
+          endAtMs: null,
+          reason: 'missed-recording',
+        });
       }
-      if (parent)
-        result = result.map((c) =>
-          c.id === parent.id
-            ? {
-                ...c,
-                closedAtMs: start,
-                lifecycle: 'closed',
-                unknownIntervals: previousUnknown,
-                session: c.session
-                  ? { ...c.session, status: 'ended', segments: numbered(before) }
-                  : null,
-                updatedAtMs: asOfMs,
-              }
-            : c,
-        );
+      result = result.flatMap((c) => {
+        if (!affectedIds.has(c.id)) return [c];
+        if (c.id !== beforeParent?.id) return [];
+        return [
+          {
+            ...c,
+            closedAtMs: start,
+            lifecycle: 'closed' as const,
+            unknownIntervals: previousUnknown,
+            session: c.session
+              ? { ...c.session, status: 'ended' as const, segments: numbered(before) }
+              : null,
+            updatedAtMs: asOfMs,
+          },
+        ];
+      });
       result.push({
         id,
         timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
@@ -198,7 +358,7 @@ export function planReconstruction(
         ...(close === null
           ? {
               reviewBoundary: {
-                limitAtMs: end + 86_400_000,
+                limitAtMs: end + DAY_MS,
                 blockedAtMs: nextUnknown.find((u) => u.endAtMs === null)?.startAtMs ?? asOfMs,
                 confirmations: [],
               },
@@ -220,5 +380,7 @@ export function planReconstruction(
   return {
     cycles: conflicts.length ? original : result.sort((a, b) => a.wakeAtMs - b.wakeAtMs),
     conflicts,
+    conflictDetails,
+    noteChoices,
   };
 }

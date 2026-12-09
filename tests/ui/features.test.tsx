@@ -83,6 +83,8 @@ function fakeApi() {
       quickConfirmation: false,
       asOfMs: T,
       conflicts: [],
+      conflictDetails: [],
+      noteChoices: [],
       expectedRevision: undefined,
       nativeCandidate: undefined,
     })),

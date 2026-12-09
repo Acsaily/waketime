@@ -177,6 +177,214 @@ describe('legacy explicit portable reconstruction', () => {
     expect(plan.candidate.cycles.map((c) => c.id)).toEqual([old.id]);
     expect(plan.checkpoint?.cycles).toEqual([overlap]);
   });
+  it('keeps both different-ID cycles after explicit per-fact boundary corrections', () => {
+    const localCycle = {
+      ...cycle(
+        [segment('keep', T - 10 * H, T - 9 * H), segment('trim', T - 9 * H, T - 7 * H)],
+        'local',
+      ),
+      sleepAtMs: T - 18 * H,
+      wakeAtMs: T - 10 * H,
+      closedAtMs: T - 7 * H,
+    };
+    const local = { ...defaultData(), cycles: [localCycle] };
+    const original = backup.cycles[0];
+    const choice: restore.ResumeChoice = {
+      cycleId: old.id,
+      confirmGapAwake: false,
+      factAdjustments: [
+        {
+          original: localCycle,
+          closedAtMs: T - 7.5 * H,
+          segments: [
+            { id: 'keep', action: 'keep' },
+            {
+              id: 'trim',
+              action: 'correct',
+              startAtMs: T - 9 * H,
+              endAtMs: T - 7.5 * H,
+              note: '修正本机备注',
+            },
+          ],
+        },
+        {
+          original,
+          sleepAtMs: T - 7.5 * H,
+          segments: [
+            {
+              id: 'fact',
+              action: 'correct',
+              startAtMs: T,
+              endAtMs: T + H / 2,
+              note: '修正备份备注',
+            },
+            { id: 'tail', action: 'keep' },
+          ],
+        },
+      ],
+    };
+    const plan = restore.previewRestore(
+      local,
+      idle,
+      backup,
+      { historyMode: 'merge', currentMode: 'resume-backup' },
+      {},
+      T + 4 * H,
+      choice,
+    );
+    const retained = plan.candidate.cycles.find((c) => c.id === 'local')!;
+    expect(retained.closedAtMs).toBe(T - 7.5 * H);
+    expect(retained.session?.segments).toMatchObject([
+      localCycle.session!.segments[0],
+      {
+        id: 'trim',
+        endAtMs: T - 7.5 * H,
+        note: '修正本机备注',
+        category: 'work',
+        source: 'notification',
+      },
+    ]);
+    expect(plan.nativeCandidate).toMatchObject({
+      sleepAtMs: T - 7.5 * H,
+      wakeAtMs: T,
+      targetAtMs: T + 16.5 * H,
+    });
+    expect(plan.nativeCandidate?.segments[0]).toMatchObject({
+      id: 'fact',
+      endAtMs: T + H / 2,
+      note: '修正备份备注',
+    });
+    expect(plan.nativeCandidate?.unknownIntervals).toContainEqual(
+      expect.objectContaining({ startAtMs: T + H / 2, endAtMs: T + H }),
+    );
+    expect(plan.checkpoint?.cycles).toEqual([localCycle]);
+    expect(backup.cycles[0]).toEqual(original);
+    expect(() =>
+      restore.previewRestore(
+        local,
+        idle,
+        backup,
+        { historyMode: 'merge', currentMode: 'resume-backup' },
+        {},
+        T + 4 * H,
+        {
+          ...choice,
+          factAdjustments: choice.factAdjustments!.map((a) =>
+            a.original.id === old.id ? { ...a, sleepAtMs: T - 8 * H } : a,
+          ),
+        },
+      ),
+    ).toThrow('相交');
+    expect(() =>
+      restore.previewRestore(
+        {
+          ...local,
+          cycles: [
+            {
+              ...localCycle,
+              session: {
+                ...localCycle.session!,
+                segments: [
+                  { ...localCycle.session!.segments[0], note: '新备注' },
+                  localCycle.session!.segments[1],
+                ],
+              },
+            },
+          ],
+        },
+        idle,
+        backup,
+        { historyMode: 'merge', currentMode: 'resume-backup' },
+        {},
+        T + 4 * H,
+        choice,
+      ),
+    ).toThrow('已变化');
+  });
+  it('requires an explicit end for a different-ID local running segment and retains its latest native note', () => {
+    const localCycle = {
+      ...cycle([segment('local-running', T - 10 * H, 0)], 'local'),
+      sleepAtMs: T - 18 * H,
+      wakeAtMs: T - 10 * H,
+      closedAtMs: null,
+    };
+    const data = { ...defaultData(), cycles: [localCycle] };
+    const live: LiveState = {
+      ...idle,
+      cycleId: 'local',
+      status: 'running',
+      sleepAtMs: localCycle.sleepAtMs,
+      wakeAtMs: localCycle.wakeAtMs,
+      targetAtMs: T + 6 * H,
+      sessionId: localCycle.session!.id,
+      sessionStartedAtMs: localCycle.wakeAtMs,
+      segments: [{ ...localCycle.session!.segments[0], note: '最新原生备注' }],
+    };
+    const facts = restore.migrationConflictFacts(data, live, backup, old.id, T + 4 * H)!;
+    const edit = { original: facts.conflicts[0], closedAtMs: T - 8 * H };
+    const intent = { historyMode: 'overwrite', currentMode: 'resume-backup' } as const;
+    expect(() =>
+      restore.previewRestore(data, live, backup, intent, {}, T + 4 * H, {
+        cycleId: old.id,
+        confirmGapAwake: false,
+        factAdjustments: [{ ...edit, segments: [{ id: 'local-running', action: 'keep' }] }],
+      }),
+    ).toThrow('开放段');
+    const plan = restore.previewRestore(data, live, backup, intent, {}, T + 4 * H, {
+      cycleId: old.id,
+      confirmGapAwake: false,
+      factAdjustments: [
+        {
+          ...edit,
+          segments: [
+            {
+              id: 'local-running',
+              action: 'correct',
+              startAtMs: T - 10 * H,
+              endAtMs: T - 8 * H,
+              note: '最新原生备注',
+            },
+          ],
+        },
+      ],
+    });
+    expect(plan.checkpoint?.cycles[0].session?.segments[0].note).toBe('最新原生备注');
+    expect(plan.candidate.cycles.find((c) => c.id === 'local')).toMatchObject({
+      closedAtMs: T - 8 * H,
+      lifecycle: 'closed',
+      session: {
+        status: 'ended',
+        segments: [{ id: 'local-running', endAtMs: T - 8 * H, note: '最新原生备注' }],
+      },
+    });
+    expect(plan.nativeCandidate?.cycleId).toBe(old.id);
+  });
+  it('does not silently discard a formerly overlapping cycle after editing the backup sleep boundary', () => {
+    const localCycle = {
+      ...cycle([], 'local'),
+      sleepAtMs: T - 18 * H,
+      wakeAtMs: T - 9 * H,
+      closedAtMs: T - 7.5 * H,
+    };
+    const data = { ...defaultData(), cycles: [localCycle] };
+    const intent = { historyMode: 'overwrite', currentMode: 'resume-backup' } as const;
+    expect(() =>
+      restore.previewRestore(data, idle, backup, intent, {}, T + 4 * H, {
+        cycleId: old.id,
+        confirmGapAwake: false,
+        factAdjustments: [
+          {
+            original: backup.cycles[0],
+            sleepAtMs: T - 7 * H,
+            segments: [
+              { id: 'fact', action: 'keep' },
+              { id: 'tail', action: 'keep' },
+            ],
+          },
+        ],
+      }),
+    ).toThrow('其他周期');
+  });
   it('does not infer the tail when a legacy file has no capture time', () => {
     const incomplete = readRestoreBackup(
       { ...defaultData(), schemaVersion: 3, cycles: [old] },

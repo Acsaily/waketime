@@ -439,8 +439,41 @@ export function createApplication({
       const before = snapshot.data;
       const base = current ? applyLiveState(before, current, asOfMs) : before;
       const result = planReconstruction(base.cycles, inputs, asOfMs);
+      // New cycles own their observed span (including their own unknown tail).
+      // Remove that span from global unknown attribution, retaining outside pieces.
+      const reassigned = [
+        ...inputs.map((input) => ({ start: input.sleepAtMs, end: input.wakeAtMs })),
+        ...result.cycles
+          .filter((c) => !base.cycles.some((old) => old.id === c.id))
+          .map((c) => ({ start: c.sleepAtMs, end: c.closedAtMs ?? Infinity })),
+      ];
+      const globalUnknown = result.conflicts.length
+        ? base.unknownIntervals
+        : base.unknownIntervals?.flatMap((u) => {
+            let parts = [u];
+            for (const span of reassigned) {
+              parts = parts.flatMap((p) => {
+                if (p.startAtMs >= span.end || (p.endAtMs ?? Infinity) <= span.start) return [p];
+                const before = p.startAtMs < span.start;
+                return [
+                  ...(before ? [{ ...p, endAtMs: span.start }] : []),
+                  ...((p.endAtMs ?? Infinity) > span.end
+                    ? [
+                        {
+                          ...p,
+                          id: before ? `${p.id}:split:${span.end}` : p.id,
+                          startAtMs: span.end,
+                        },
+                      ]
+                    : []),
+                ];
+              });
+            }
+            return parts;
+          });
       const candidate = {
         ...base,
+        ...(globalUnknown ? { unknownIntervals: globalUnknown } : {}),
         cycles: [...result.cycles].sort((a, b) => b.wakeAtMs - a.wakeAtMs),
       };
       const oldActive = base.cycles.find((c) => c.id === current?.cycleId);
@@ -503,6 +536,8 @@ export function createApplication({
         quickConfirmation: false,
         asOfMs,
         conflicts: result.conflicts,
+        conflictDetails: result.conflictDetails,
+        noteChoices: result.noteChoices,
       };
     });
   const commitReconstruction = async (plan: RestorePlan & { conflicts: string[] }) => {
