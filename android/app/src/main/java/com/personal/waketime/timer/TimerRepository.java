@@ -13,6 +13,11 @@ public class TimerRepository {
         void put(String key, String value);
     }
 
+    /** SharedPreferences may change its in-memory map before a failed disk commit. */
+    public static final class UncertainWriteException extends IllegalStateException {
+        public UncertainWriteException(String message) { super(message); }
+    }
+
     public interface Clock {
         long wallMs();
         long monoMs();
@@ -519,7 +524,7 @@ public class TimerRepository {
         try {
             store.put(KEY_STATE, s.toJson());
         } catch (RuntimeException failure) {
-            if (!s.maintenanceOperationId.isEmpty() || !state.maintenanceOperationId.isEmpty()) writeUncertain = true;
+            if (failure instanceof UncertainWriteException || !s.maintenanceOperationId.isEmpty() || !state.maintenanceOperationId.isEmpty()) writeUncertain = true;
             throw failure;
         }
         state = s;

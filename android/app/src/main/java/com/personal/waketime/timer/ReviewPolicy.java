@@ -12,8 +12,9 @@ final class ReviewPolicy {
         long limit = s.limitAtMs > 0L ? s.limitAtMs : s.wakeAtMs + TimerMath.DAY_MS;
         boolean trusted = boot.equals(s.bootId) && s.lastMonoMs > 0L && mono >= s.lastMonoMs;
         long observed = trusted ? s.lastWallMs + (mono - s.lastMonoMs) : wall;
-        if (observed < limit) return false;
-        long boundary = limit;
+        boolean uncertain = !trusted && s.lastWallMs > 0L && wall < s.lastWallMs;
+        if (observed < limit && !uncertain) return false;
+        long boundary = uncertain ? Math.max(s.wakeAtMs, s.lastWallMs) : limit;
         for (TimerState.Segment part : s.segments) {
             boundary = Math.max(boundary, part.isOpen() ? part.startAtMs : part.endAtMs);
         }
@@ -28,7 +29,8 @@ final class ReviewPolicy {
         s.lifecycle = "needs-review";
         s.limitAtMs = limit;
         s.blockedAtMs = boundary;
-        s.unknownIntervals.put(unknown(s.cycleId, boundary, "missed-recording"));
+        if (uncertain) s.clockAnomaly = true;
+        s.unknownIntervals.put(unknown(s.cycleId, boundary, uncertain ? "clock-uncertain" : "missed-recording"));
         return true;
     }
 

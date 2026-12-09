@@ -34,9 +34,9 @@ public final class TimerEnv {
         @Override
         public void put(String key, String value) {
             if (!prefs.edit().putString(key, value).commit()) {
-                throw new IllegalStateException("原生计时保存失败；请保留记录并重新打开 App");
+                throw new TimerRepository.UncertainWriteException("原生计时保存失败；请保留记录并重新打开 App");
             }
-            if (!value.equals(prefs.getString(key, null))) throw new IllegalStateException("原生计时回读不一致");
+            if (!value.equals(prefs.getString(key, null))) throw new TimerRepository.UncertainWriteException("原生计时回读不一致");
         }
     }
 

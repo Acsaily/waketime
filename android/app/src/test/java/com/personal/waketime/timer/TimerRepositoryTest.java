@@ -62,6 +62,30 @@ public class TimerRepositoryTest {
     }
 
     @Test
+    public void ambiguousNormalCommitStopsLaterWritesUntilReload() {
+        FakeClock clock = new FakeClock();
+        final Map<String, String> values = new HashMap<>();
+        final boolean[] uncertain = {false};
+        TimerRepository.KeyValueStore disk = new TimerRepository.KeyValueStore() {
+            public String get(String k, String fallback) { return values.containsKey(k) ? values.get(k) : fallback; }
+            public void put(String k, String v) {
+                values.put(k, v);
+                if (uncertain[0]) throw new TimerRepository.UncertainWriteException("ambiguous");
+            }
+        };
+        TimerRepository repo = new TimerRepository(disk, clock);
+        repo.startCycle("c", clock.wall - 8 * 3_600_000L, clock.wall);
+        clock.advance(1000L);
+        uncertain[0] = true;
+        expectFailure(() -> repo.lap("preserve", "notification"));
+        uncertain[0] = false;
+        expectFailure(() -> repo.lap("must not overwrite", "app"));
+        TimerRepository reopened = new TimerRepository(disk, clock);
+        assertEquals("preserve", reopened.getState().segments.get(0).note);
+        assertEquals(2, reopened.getState().segments.size());
+    }
+
+    @Test
     public void replacementAtomicallyGatesWritesEvenWhenReplacingWithIdle() throws Exception {
         FakeClock clock = new FakeClock();
         MemStore store = new MemStore();
