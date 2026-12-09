@@ -38,4 +38,5 @@
 - 全量 schema4 严格快照验证、原生 clock-uncertain 及补觉意图、普通写入失败不确定性、历史-only 重建独立可靠检查点、所有状态下确认部分未知、历史冲突细化还未满足完整合同。日志本轮追加 immutable prepared 文件与独立 history-verified 恢复元信息，在阶段标记半写故障注入下成功恢复；仍未覆盖全部矩阵。不能对生产数据使用此预览。
 - Q28 逐指标样本、无样本 null、全范围统计覆盖和来源展现未完整实现；本轮追加 schema4 明确部分记录的周/月总睡眠均值排除与缺失范围 TXT/PDF/JSON 报告（含日期覆盖），旧无明确归属字段的样本仍沿旧算法。全量审查矩阵及第二基线差分还未达到 Q55。
 - 原生测试矩阵：新版 full 最新通知计次、边界短档现场复验、已有目标活动冲突、取消、局部拒绝、物理进程崩溃故障注入与实际 PDF 渲染仍缺设备证据。通知栏焦点不明确按守卫停止。生产备份无本轮明确路径，不运行私人样本。
-- GitHub CLI 初次报 keyring token invalid；19:39 正常复核已恢复，监督明确恢复待审 PR 写入授权。当前仍按未完成验收记录提交，不合并、不发布。
+- GitHub CLI 初次报 keyring token invalid；19:39 正常复核已恢复，监督明确恢复待审 PR 写入授权。[Draft PR #5](https://github.com/Acsaily/waketime/pull/5) 已创建，不合并、不发布。
+- 最新代码检查点 `9b6b943`：保留 no-resume 的实际观察尾段、普通 SharedPreferences 不确定提交阻断后续写入并回归、跨 boot 回拨检测；`CI=1 PW_PORT=4194 node scripts/verify.mjs strict` exit 0（275 Vitest、1 私人样本跳过、10 属性、26 差分、15 E2E、39 JUnit）。对应可安装测试 APK `waketime-0.9.2-cycle-preview.1-9b6b943-debug.apk`，仅此代码检查点经构建及证书核验，最后一轮设备版本仍为此前通过旧数据主链路的构建。
