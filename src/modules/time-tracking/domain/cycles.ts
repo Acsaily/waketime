@@ -9,6 +9,7 @@ export function sanitizeCycle(cycle: Cycle): Cycle {
     sanitizeSegments(cycle.session.segments ?? []),
     cycle.wakeAtMs,
     cycle.id,
+    cycle.unknownIntervals,
   );
   // 数量没变也可能顺序/内容变了，这里统一返回新对象，保证调用方拿到干净数据
   return { ...cycle, session: { ...cycle.session, segments } };
@@ -52,7 +53,11 @@ export function closeForNextSleep(c: Cycle, sleepAtMs: number, nowMs: number): C
     .sort((a, b) => b.startAtMs - a.startAtMs)[0]?.id;
   const segs = source.map((s) => {
     if (s.endAtMs !== 0) return { ...s };
-    const endAtMs = Math.max(s.startAtMs, sleepAtMs);
+    const unknownStart =
+      c.unknownIntervals
+        ?.filter((u) => u.startAtMs >= s.startAtMs && u.startAtMs < sleepAtMs)
+        .reduce((min, u) => Math.min(min, u.startAtMs), sleepAtMs) ?? sleepAtMs;
+    const endAtMs = Math.max(s.startAtMs, unknownStart);
     const bedtime =
       s.id === openTailId && categoryOf(s) === 'unclassified' && endAtMs > s.startAtMs;
     return { ...s, endAtMs, category: bedtime ? PRE_SLEEP_CATEGORY : s.category };
@@ -60,6 +65,14 @@ export function closeForNextSleep(c: Cycle, sleepAtMs: number, nowMs: number): C
   return {
     ...c,
     closedAtMs: sleepAtMs,
+    ...(c.lifecycle ? { lifecycle: 'closed' as const } : {}),
+    ...(c.unknownIntervals
+      ? {
+          unknownIntervals: c.unknownIntervals
+            .map((u) => ({ ...u, endAtMs: Math.min(u.endAtMs ?? sleepAtMs, sleepAtMs) }))
+            .filter((u) => u.endAtMs > u.startAtMs),
+        }
+      : {}),
     session: c.session ? { ...c.session, status: 'ended' as const, segments: segs } : null,
     updatedAtMs: nowMs,
   };

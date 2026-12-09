@@ -60,6 +60,13 @@ public final class TimerNotifications {
     }
 
     public static Notification timer(Context context, TimerState state, long nowMs) {
+        if ("needs-review".equals(state.lifecycle) || !state.maintenanceOperationId.isEmpty()) {
+            return new NotificationCompat.Builder(context, CHANNEL_ID)
+                    .setSmallIcon(R.drawable.ic_stat_waketime)
+                    .setContentTitle(state.maintenanceOperationId.isEmpty() ? "作息待确认" : "恢复维护中")
+                    .setContentText("打开 App 核对记录，普通计时暂停")
+                    .setContentIntent(openApp(context)).setOngoing(true).setOnlyAlertOnce(true).build();
+        }
         long remaining = TimerMath.remainingMs(state.targetAtMs, nowMs);
         long awake = TimerMath.awakeMs(state, nowMs);
         long sinceWake = Math.max(0L, nowMs - state.wakeAtMs);

@@ -62,6 +62,61 @@ public class TimerRepositoryTest {
     }
 
     @Test
+    public void replacementAtomicallyGatesWritesEvenWhenReplacingWithIdle() throws Exception {
+        FakeClock clock = new FakeClock();
+        MemStore store = new MemStore();
+        TimerRepository repo = new TimerRepository(store, clock);
+        repo.startCycle("local", clock.wall - 8 * 3_600_000L, clock.wall);
+        long revision = new org.json.JSONObject(repo.getState().toJson()).optLong("revision");
+        clock.advance(60_000L);
+        repo.lap("new fact", "notification");
+        // Reflection keeps this red executable before the new API exists.
+        try {
+            java.lang.reflect.Method replace = TimerRepository.class.getMethod("replaceStateIfUnchanged", long.class, String.class, String.class);
+            try {
+                replace.invoke(repo, revision, new TimerState().toJson(), "op");
+                org.junit.Assert.fail("stale revision accepted");
+            } catch (java.lang.reflect.InvocationTargetException e) {
+                assertTrue(e.getCause() instanceof IllegalStateException);
+            }
+            long fresh = new org.json.JSONObject(repo.getState().toJson()).getLong("revision");
+            replace.invoke(repo, fresh, new TimerState().toJson(), "op");
+            TimerRepository reopened = new TimerRepository(store, clock);
+            assertEquals("idle", reopened.getState().status);
+            try {
+                reopened.startCycle("new", clock.wall - 8 * 3_600_000L, clock.wall);
+                org.junit.Assert.fail("maintenance gate lost across idle/reopen");
+            } catch (IllegalStateException expected) { }
+            TimerRepository.class.getMethod("finishMaintenance", String.class).invoke(reopened, "op");
+            reopened.startCycle("new", clock.wall - 8 * 3_600_000L, clock.wall);
+            assertEquals("new", reopened.getState().cycleId);
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    @Test
+    public void missedRecordingFreezesAtActualBoundaryAndSurvivesReopen() {
+        FakeClock clock = new FakeClock();
+        MemStore store = new MemStore();
+        TimerRepository repo = new TimerRepository(store, clock);
+        long wake = clock.wall;
+        repo.startCycle("missed", wake - 8 * 3_600_000L, wake);
+        clock.advance(TimerMath.DAY_MS - 1);
+        assertEquals("running", repo.getState().status);
+        clock.advance(1);
+        assertEquals("ended", repo.getState().status);
+        clock.advance(64 * 3_600_000L);
+        TimerRepository reopened = new TimerRepository(store, clock);
+        assertEquals(TimerMath.DAY_MS, TimerMath.awakeMs(reopened.getState(), clock.wall));
+        assertEquals(wake + TimerMath.DAY_MS, reopened.getState().segments.get(0).endAtMs);
+        try {
+            reopened.restartSession();
+            org.junit.Assert.fail("review must prevent restart");
+        } catch (IllegalStateException expected) { }
+    }
+
+    @Test
     public void startCycleCreatesRunningSessionAndTarget() {
         FakeClock clock = new FakeClock();
         TimerRepository repo = new TimerRepository(new MemStore(), clock);
@@ -232,7 +287,7 @@ public class TimerRepositoryTest {
 
     @Test
     public void missingCategoryDefaultsButCustomCategorySurvives() {
-        TimerState old = TimerState.fromJson("{\"segments\":[{\"id\":\"a\",\"note\":\"午睡补觉\"},"
+        TimerState old = TimerState.fromJson("{\"status\":\"ended\",\"cycleId\":\"legacy\",\"sessionId\":\"s\",\"sleepAtMs\":1000,\"wakeAtMs\":2000,\"segments\":[{\"id\":\"a\",\"note\":\"午睡补觉\"},"
                 + "{\"id\":\"b\",\"category\":\"other\"}]}");
         assertNotNull(old);
         assertEquals(TimerState.CATEGORY_UNCLASSIFIED, old.segments.get(0).category);

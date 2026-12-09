@@ -5,8 +5,11 @@ import { SegmentEditor } from '../../shared/ui/SegmentEditor';
 import { HistoryWeekPanel } from './HistoryWeekPanel';
 import { HistoryMonthPanel } from './HistoryMonthPanel';
 import { Sheet } from '../../shared/ui/Sheet';
+import { ReconstructionDialog } from '../../shared/ui/ReconstructionDialog';
 import {
   buildDayMetrics,
+  buildDailyRecords,
+  msOfDateKey,
   buildMonthView,
   buildWeeks,
   monthsWithRecords,
@@ -62,6 +65,8 @@ export function History({ api }: { api: AppApi }) {
   const [monthSel, setMonthSel] = useState<{ year: number; month: number } | null>(null);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [sheetOpen, setSheetOpen] = useState(false);
+  const [backfillDate, setBackfillDate] = useState<number | null>(null);
+  const [dayError, setDayError] = useState('');
   const [sheetYear, setSheetYear] = useState(() => new Date(now).getFullYear());
   const [editor, setEditor] = useState<{ cycleId: string; segment: Segment } | null>(null);
 
@@ -84,6 +89,15 @@ export function History({ api }: { api: AppApi }) {
       ? selectedKey
       : defaultSelectedKey;
 
+  const selectedRecord = effectiveSelectedKey
+    ? buildDailyRecords(
+        cycles,
+        data.unknownIntervals ?? [],
+        data.dayResolutions ?? [],
+        { startDate: effectiveSelectedKey, endDate: effectiveSelectedKey },
+        nowMinute,
+      )[0]
+    : null;
   const editingCycle = editor ? cycles.find((c) => c.id === editor.cycleId) : undefined;
   const touchStart = useRef<{ x: number; y: number } | null>(null);
 
@@ -209,15 +223,63 @@ export function History({ api }: { api: AppApi }) {
             </div>
           )
         ) : (
-          <HistoryMonthPanel
-            view={monthView}
-            selectedKey={effectiveSelectedKey}
-            categories={data.settings.categories}
-            nowMs={nowMinute}
-            onSelectDay={setSelectedKey}
-            onOpenPicker={openPicker}
-            onEdit={(cycleId, segment) => setEditor({ cycleId, segment })}
-          />
+          <>
+            <HistoryMonthPanel
+              view={monthView}
+              selectedKey={effectiveSelectedKey}
+              categories={data.settings.categories}
+              nowMs={nowMinute}
+              onSelectDay={setSelectedKey}
+              onOpenPicker={openPicker}
+              onEdit={(cycleId, segment) => setEditor({ cycleId, segment })}
+            />
+            {selectedRecord && selectedRecord.status !== 'future' && (
+              <section className="section">
+                <p className="hint">
+                  {selectedRecord.disposition
+                    ? '已标记暂不补录'
+                    : selectedRecord.status === 'missing'
+                      ? selectedRecord.covered
+                        ? '有跨日活动，尚无本日起床记录'
+                        : '待补录'
+                      : selectedRecord.status === 'partial'
+                        ? '部分记录，仍有待确认'
+                        : '可补录此日睡眠'}
+                </p>
+                <button
+                  className="btn block"
+                  onClick={() =>
+                    setBackfillDate(msOfDateKey(selectedRecord.dateKey) + 8 * 3_600_000)
+                  }
+                >
+                  补录睡眠
+                </button>
+                {(selectedRecord.status === 'missing' || selectedRecord.status === 'partial') && (
+                  <button
+                    className="btn ghost block"
+                    onClick={() =>
+                      void api
+                        .setDayResolution(
+                          selectedRecord.dateKey,
+                          selectedRecord.disposition ? null : 'deferred',
+                        )
+                        .catch((e) => setDayError(String(e)))
+                    }
+                  >
+                    {selectedRecord.disposition ? '取消暂不补录' : '暂不补录'}
+                  </button>
+                )}
+                {dayError && <p role="alert">{dayError}</p>}
+              </section>
+            )}
+            {backfillDate !== null && (
+              <ReconstructionDialog
+                api={api}
+                initialDate={backfillDate}
+                onClose={() => setBackfillDate(null)}
+              />
+            )}
+          </>
         )}
       </div>
 

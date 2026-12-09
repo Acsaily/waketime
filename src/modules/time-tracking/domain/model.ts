@@ -1,6 +1,27 @@
 import type { CategoryId } from '../../classification/index';
 
+export interface UnconfirmedInterval {
+  id: string;
+  startAtMs: number;
+  endAtMs: number | null;
+  reason: 'missed-recording' | 'migration-gap' | 'clock-uncertain';
+  cycleId: string | null;
+}
+
+export interface ReviewBoundary {
+  limitAtMs: number;
+  blockedAtMs?: number;
+  confirmations: { startAtMs: number; endAtMs: number; resumeAtMs: number }[];
+}
+
+export interface DayResolution {
+  dateKey: string;
+  disposition: 'deferred' | 'unknown';
+}
+
 export interface Segment {
+  origin?: 'legacy' | 'explicit' | 'inferred' | 'system-gap';
+  confirmation?: 'legacy' | 'confirmed' | 'inferred';
   /** 旧备份缺省时按未分类读取，不根据备注猜测。 */
   category?: CategoryId;
   id: string;
@@ -28,6 +49,10 @@ export interface SleepMetrics {
 }
 
 export interface Cycle {
+  /** Missing in legacy records; closedAtMs continues to denote a factual boundary. */
+  lifecycle?: 'active' | 'needs-review' | 'closed';
+  unknownIntervals?: UnconfirmedInterval[];
+  reviewBoundary?: ReviewBoundary;
   id: string;
   timeZone: string;
   sleepAtMs: number;

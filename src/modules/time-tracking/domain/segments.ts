@@ -1,4 +1,5 @@
-import type { Cycle, Segment } from './model';
+import type { Cycle, Segment, UnconfirmedInterval } from './model';
+import { knownDuration, normalizeAttribution } from './attribution';
 import {
   categoryName,
   defaultCategories,
@@ -17,11 +18,17 @@ export function categoryLabel(category: CategoryId, catalog?: CategoryDefinition
 }
 
 /** 修复旧版录入时间晚于起床时间造成的空档；不改变原段的备注和分类。 */
-export function repairWakeGap(segments: Segment[], wakeAtMs: number, cycleId: string): Segment[] {
+export function repairWakeGap(
+  segments: Segment[],
+  wakeAtMs: number,
+  cycleId: string,
+  unknown: readonly UnconfirmedInterval[] = [],
+): Segment[] {
   const sorted = [...segments].sort((a, b) => a.startAtMs - b.startAtMs);
   if (
     sorted.length &&
     sorted[0].startAtMs > wakeAtMs &&
+    !unknown.some((u) => u.startAtMs < sorted[0].startAtMs && (u.endAtMs ?? Infinity) > wakeAtMs) &&
     !sorted.some((s) => s.id === `${cycleId}:wake-gap`)
   ) {
     sorted.unshift({
@@ -53,7 +60,15 @@ export function editSegment(segments: Segment[], id: string, patch: SegmentPatch
   ) {
     throw new Error('进行中的补觉请使用开始／结束补觉按钮');
   }
-  return segments.map((s) => (s.id === id ? { ...s, ...patch } : { ...s }));
+  return segments.map((s) =>
+    s.id === id
+      ? {
+          ...s,
+          ...patch,
+          ...(s.origin ? { origin: 'explicit' as const, confirmation: 'confirmed' as const } : {}),
+        }
+      : { ...s },
+  );
 }
 
 /** 只去掉两段之间的分界，不填充暂停空档，也不删除任一段的不同备注。 */
@@ -82,6 +97,9 @@ export function mergeAdjacentSegments(
     endAtMs: second.endAtMs,
     note,
     category,
+    ...(first.origin || second.origin
+      ? { origin: 'explicit' as const, confirmation: 'confirmed' as const }
+      : {}),
     source:
       first.source === 'notification' || second.source === 'notification' ? 'notification' : 'app',
   };
@@ -94,6 +112,7 @@ export interface CycleSummary {
   napMs: number;
   totalSleepMs: number;
   awakeMs: number;
+  unknownMs: number;
   workMs: number;
   dailyMs: number;
   unclassifiedMs: number;
@@ -101,7 +120,11 @@ export interface CycleSummary {
   categoryMs: Record<string, number>;
 }
 export function summarizeCycle(cycle: Cycle, nowMs: number): CycleSummary {
-  const end = Math.max(cycle.wakeAtMs, Math.min(cycle.closedAtMs ?? nowMs, nowMs));
+  const { end, unknownSpans, unknownMs } = normalizeAttribution(
+    cycle,
+    cycle.unknownIntervals ?? [],
+    nowMs,
+  );
   const mainSleepMs = Math.max(0, cycle.wakeAtMs - cycle.sleepAtMs);
   let napMs = 0,
     classifiedMs = 0;
@@ -111,7 +134,7 @@ export function summarizeCycle(cycle: Cycle, nowMs: number): CycleSummary {
   for (const s of [...(cycle.session?.segments ?? [])].sort((a, b) => a.startAtMs - b.startAtMs)) {
     const start = Math.max(cursor, cycle.wakeAtMs, s.startAtMs);
     const stop = Math.max(start, Math.min(end, s.endAtMs || end));
-    const duration = Math.max(0, stop - start);
+    const duration = knownDuration(start, stop, unknownSpans);
     const category = categoryOf(s);
     if (category === 'sleep') napMs += duration;
     else if (category !== 'unclassified') {
@@ -120,13 +143,14 @@ export function summarizeCycle(cycle: Cycle, nowMs: number): CycleSummary {
     }
     cursor = Math.max(cursor, stop);
   }
-  const awakeMs = Math.max(0, end - cycle.wakeAtMs - napMs);
+  const awakeMs = Math.max(0, end - cycle.wakeAtMs - napMs - unknownMs);
   categoryMs.unclassified = Math.max(0, awakeMs - classifiedMs);
   return {
     mainSleepMs,
     napMs,
     totalSleepMs: mainSleepMs + napMs,
     awakeMs,
+    unknownMs,
     workMs: categoryMs.work ?? 0,
     dailyMs: categoryMs.daily ?? 0,
     unclassifiedMs: categoryMs.unclassified,

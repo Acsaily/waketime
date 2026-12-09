@@ -12,6 +12,9 @@ import {
   type SplitInput,
   type Segment,
   type SleepInputError,
+  planReconstruction,
+  type SleepBackfillInput,
+  type Cycle,
 } from '../modules/time-tracking/index';
 import {
   changeCategories,
@@ -19,6 +22,7 @@ import {
   type CategoryAction,
 } from '../modules/classification/index';
 import { defaultData, type AppData } from './recordCodec';
+import { commitRecovery, recoverPendingOperation } from './crossStoreRecovery';
 import { applyLiveState, closeCycle as closeCycleData, updateCycle } from './records';
 import {
   buildRestoredData,
@@ -26,6 +30,10 @@ import {
   type RestoreBackup,
   type RestoreMode,
   type CategoryResolutions,
+  previewRestore as planRestore,
+  type RestoreIntent,
+  type ResumeChoice,
+  type RestorePlan,
 } from './restore';
 import type {
   ApplicationDeps,
@@ -72,7 +80,7 @@ export interface AppSnapshot {
   loadFailed: boolean;
   recoveredFrom: string | null;
 }
-export type ExportKind = 'txt' | 'json' | 'pdf' | 'backup';
+export type ExportKind = 'txt' | 'json' | 'pdf' | 'backup' | 'history';
 
 /** 唯一业务状态与写入协调器；不依赖渲染或平台。 */
 export function createApplication({
@@ -136,6 +144,10 @@ export function createApplication({
       try {
         const state = await timer.getState();
         publish({ live: state });
+        if (state.maintenanceOperationId) {
+          safeToWrite = false;
+          publish({ error: '恢复尚未完成，请重新打开 App' });
+        }
         if (state.status !== 'idle' && safeToWrite) {
           const next = applyLiveState(snapshot.data, state, clock.now());
           await store.save(next);
@@ -153,6 +165,7 @@ export function createApplication({
   const initialize = (): Promise<void> =>
     (initialization ??= (async () => {
       try {
+        await recoverPendingOperation(store, timer);
         const result = await store.load();
         writeData(result.data);
         if (result.recoveredFrom) publish({ recoveredFrom: result.recoveredFrom });
@@ -191,7 +204,14 @@ export function createApplication({
       const requestedId =
         (input as NewSleepInput & { cycleId?: string }).cycleId ?? cycleIdFor(input.wakeAtMs);
       const cycleId = uniqueCycleId(requestedId, snapshot.data.cycles);
-      const state = await timer.startCycle({ cycleId, sleepAtMs, wakeAtMs: input.wakeAtMs });
+      const state = await timer.startCycle({
+        cycleId,
+        sleepAtMs,
+        wakeAtMs: input.wakeAtMs,
+        ...(snapshot.live?.revision !== undefined
+          ? { expectedRevision: snapshot.live.revision }
+          : {}),
+      });
       let screenshotPath: string | null = null;
       if (input.screenshot) {
         try {
@@ -246,6 +266,11 @@ export function createApplication({
       writeData(next);
       await store.save(next);
       return state;
+    });
+  const confirmAwake = (startAtMs: number, endAtMs: number, expectedRevision: number) =>
+    runNative(() => {
+      if (!timer.confirmAwake) throw new Error('当前设备不支持确认清醒');
+      return timer.confirmAwake({ startAtMs, endAtMs, expectedRevision });
     });
   const lap = (note: string) => runNative(() => timer.lap({ note }));
   const setSegmentNote = (segmentId: string, note: string) =>
@@ -324,7 +349,10 @@ export function createApplication({
   const restore = (backup: RestoreBackup, mode: RestoreMode, resolutions: CategoryResolutions) =>
     queueEdit(async () => {
       if (!snapshot.ready) throw new Error('数据正在读取，请稍候');
+      if (store.loadRecovery && (await store.loadRecovery()))
+        throw new Error('恢复尚未完成，请重新打开 App');
       const { current, latest } = await latestData();
+      if (current?.maintenanceOperationId) throw new Error('恢复维护中，已暂停修改');
       const next = buildRestoredData(
         latest,
         backup,
@@ -336,6 +364,113 @@ export function createApplication({
       writeData(next);
       safeToWrite = true;
       publish({ loadFailed: false });
+    });
+  const previewRestore = (
+    backup: RestoreBackup,
+    intent: RestoreIntent,
+    resolutions: CategoryResolutions,
+    choice?: ResumeChoice,
+  ) =>
+    queueEdit(async () => {
+      requireReadyAndWritable();
+      const current = isNativePlatform ? await timer.getState() : null;
+      return planRestore(snapshot.data, current, backup, intent, resolutions, clock.now(), choice);
+    });
+  const commitRestore = (plan: RestorePlan) =>
+    queueEdit(async () => {
+      requireReadyAndWritable();
+      if (JSON.stringify(plan.before) !== JSON.stringify(snapshot.data))
+        throw new Error('历史已变化，请重新预览');
+      const current = isNativePlatform ? await timer.getState() : null;
+      if (current?.revision !== plan.expectedRevision)
+        throw new Error('计时记录已变化，请重新预览');
+      if (!plan.nativeCandidate) {
+        await store.save(plan.candidate);
+        writeData(plan.candidate);
+        return;
+      }
+      safeToWrite = false;
+      try {
+        const live = await commitRecovery(store, timer, {
+          operationId: globalThis.crypto.randomUUID(),
+          expectedRevision: plan.expectedRevision!,
+          before: plan.before,
+          candidate: plan.candidate,
+          nativeCandidate: plan.nativeCandidate,
+          phase: 'prepared',
+        });
+        publish({ live, data: plan.candidate });
+        safeToWrite = true;
+      } catch (e) {
+        publish({ error: '恢复未完成，请重新打开 App：' + String(e) });
+        throw e;
+      }
+    });
+  const previewReconstruction = (inputs: SleepBackfillInput[]) =>
+    queueEdit(async () => {
+      requireReadyAndWritable();
+      const current = isNativePlatform ? await timer.getState() : null;
+      const asOfMs = clock.now();
+      const before = snapshot.data;
+      const base = current ? applyLiveState(before, current, asOfMs) : before;
+      const result = planReconstruction(base.cycles, inputs, asOfMs);
+      const candidate = { ...base, cycles: result.cycles };
+      const oldActive = base.cycles.find((c) => c.id === current?.cycleId);
+      const updatedActive = result.cycles.find((c) => c.id === current?.cycleId);
+      let nativeCandidate: LiveState | undefined;
+      const nativeOf = (c: Cycle): LiveState => ({
+        ...current!,
+        cycleId: c.id,
+        sleepAtMs: c.sleepAtMs,
+        wakeAtMs: c.wakeAtMs,
+        targetAtMs: c.targetAtMs,
+        status: c.session?.status ?? 'ended',
+        sessionId: c.session?.id ?? `${c.id}:session`,
+        sessionStartedAtMs: c.session?.startedAtMs ?? c.wakeAtMs,
+        segments: c.session?.segments ?? [],
+        lifecycle: c.lifecycle ?? 'needs-review',
+        unknownIntervals: c.unknownIntervals ?? [],
+        reviewBoundary: c.reviewBoundary,
+      });
+      if (oldActive && JSON.stringify(oldActive) !== JSON.stringify(updatedActive)) {
+        const replacement =
+          result.cycles.find((c) => c.closedAtMs === null && c.wakeAtMs >= oldActive.wakeAtMs) ??
+          updatedActive;
+        if (replacement?.closedAtMs === null) nativeCandidate = nativeOf(replacement);
+        else if (current)
+          nativeCandidate = {
+            ...current,
+            cycleId: '',
+            status: 'idle',
+            segments: [],
+            unknownIntervals: [],
+            lifecycle: 'active',
+          };
+      }
+      return {
+        before,
+        candidate,
+        expectedRevision: current?.revision,
+        nativeCandidate,
+        quickConfirmation: false,
+        asOfMs,
+        conflicts: result.conflicts,
+      };
+    });
+  const commitReconstruction = async (plan: RestorePlan & { conflicts: string[] }) => {
+    if (plan.conflicts.length) throw new Error('请先解决重建冲突');
+    await commitRestore(plan);
+  };
+  const setDayResolution = (dateKey: string, disposition: 'deferred' | 'unknown' | null) =>
+    queueEdit(async () => {
+      requireReadyAndWritable();
+      const dayResolutions = (snapshot.data.dayResolutions ?? []).filter(
+        (r) => r.dateKey !== dateKey,
+      );
+      if (disposition) dayResolutions.push({ dateKey, disposition });
+      const next = { ...snapshot.data, dayResolutions };
+      await store.save(next);
+      writeData(next);
     });
   const editCycleSegments = (
     cycleId: string,
@@ -467,13 +602,73 @@ export function createApplication({
   ): Promise<string> => {
     const exportClock = () => nowMs ?? clock.now();
     const { data } = snapshot;
-    if (kind === 'backup') {
-      const text = buildBackupJson(data.cycles, data.settings, exportClock);
+    if (kind === 'history') {
+      const at = exportClock();
+      const payload = JSON.parse(buildBackupJson(data.cycles, data.settings, () => at));
       await files.shareTextFile(
-        `waketime-backup-${new Date(exportClock()).toISOString().slice(0, 10)}.json`,
-        text,
+        `waketime-history-${new Date(at).toISOString().slice(0, 10)}.json`,
+        JSON.stringify(
+          {
+            ...payload,
+            exportScope: 'history',
+            unknownIntervals: data.unknownIntervals ?? [],
+            dayResolutions: data.dayResolutions ?? [],
+          },
+          null,
+          2,
+        ),
       );
-      return '已生成全量备份，选择保存位置或发给文件传输助手';
+      return '已生成历史资料，仅可合并，不可接续设备计时';
+    }
+    if (kind === 'backup') {
+      const result = await queueEdit(async () => {
+        if (!isNativePlatform)
+          return {
+            text: buildBackupJson(
+              snapshot.data.cycles,
+              snapshot.data.settings,
+              exportClock,
+              'history',
+            ),
+            at: exportClock(),
+            complete: false,
+          };
+        if (!timer.captureBackupState) throw new Error('无法读取原生快照；可选择仅导出历史资料');
+        requireReadyAndWritable();
+        const capture = await timer.captureBackupState();
+        const at = capture.capturedAtMs;
+        const state = capture.state;
+        if (state.maintenanceOperationId) throw new Error('恢复维护中，无法生成完整备份');
+        const isolated = applyLiveState(snapshot.data, state, at);
+        const businessState = { ...state };
+        delete businessState.maintenanceOperationId;
+        delete businessState.completedOperationId;
+        const payload = JSON.parse(buildBackupJson(isolated.cycles, isolated.settings, () => at));
+        return {
+          at,
+          complete: true,
+          text: JSON.stringify(
+            {
+              ...payload,
+              exportScope: 'full',
+              capturedAtMs: at,
+              timerState: businessState,
+              unknownIntervals: isolated.unknownIntervals ?? [],
+              dayResolutions: isolated.dayResolutions ?? [],
+              statisticsVersion: 2,
+            },
+            null,
+            2,
+          ),
+        };
+      });
+      await files.shareTextFile(
+        `waketime-backup-${new Date(result.at).toISOString().slice(0, 10)}.json`,
+        result.text,
+      );
+      return result.complete
+        ? '已生成全量备份，选择保存位置或发给文件传输助手'
+        : '已生成历史资料，仅可合并，不可接续设备计时';
     }
     const cycle = data.cycles.find((c) => c.id === cycleId);
     if (!cycle) throw new Error('请重新选择要导出的周期');
@@ -537,6 +732,12 @@ export function createApplication({
     clearAll,
     manageCategory,
     restore,
+    previewRestore,
+    commitRestore,
+    confirmAwake,
+    previewReconstruction,
+    commitReconstruction,
+    setDayResolution,
     updateSegment,
     mergeSegments,
     splitSegment,

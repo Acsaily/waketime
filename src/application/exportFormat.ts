@@ -92,6 +92,8 @@ export function buildDayTxt(
   lines.push(
     `实际清醒：${formatHuman(totals.awakeMs)}；${categorySummaryText(totals, categories)}`,
   );
+  if (totals.unknownMs > 0)
+    lines.push(`待确认：${formatHuman(totals.unknownMs)}（不计清醒或睡眠）`);
   lines.push(
     `共 ${segs.length} 段，其中 ${noNote} 段没有备注。未分类含暂停空档，补觉不计清醒；参考截止固定。`,
   );
@@ -147,20 +149,21 @@ export function buildBackupJson(
   cycles: Cycle[],
   settings: Settings = defaultData().settings,
   now: () => number = Date.now,
-  exportScope?: 'cycle',
+  exportScope?: 'cycle' | 'history' | 'range',
 ): string {
   const categories = completeCategories(
     settings.categories,
     cycles.flatMap((c) => c.session?.segments ?? []),
   );
   const nowMs = now();
-  const trend = buildTrend(cycles, now());
+  const trend = buildTrend(cycles, nowMs);
   const summary = summarizeTrend(trend);
   return JSON.stringify(
     {
       schemaVersion: SCHEMA_VERSION,
       appVersion: APP_VERSION,
-      exportedAtMs: now(),
+      exportedAtMs: nowMs,
+      statisticsVersion: 2,
       ...(exportScope ? { exportScope } : {}),
       settings: { ...settings, categories },
       cycles,

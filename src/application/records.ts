@@ -21,7 +21,13 @@ export function applyLiveState(data: AppData, live: LiveState, nowMs: number): A
   const prev = data.cycles.find((c) => c.id === live.cycleId);
   const cycle: Cycle = {
     id: live.cycleId,
-    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    ...(live.lifecycle ? { lifecycle: live.lifecycle } : {}),
+    ...(live.reviewBoundary ? { reviewBoundary: live.reviewBoundary } : {}),
+    ...(live.unknownIntervals ? { unknownIntervals: live.unknownIntervals } : {}),
+    timeZone:
+      live.revision !== undefined && prev
+        ? prev.timeZone
+        : Intl.DateTimeFormat().resolvedOptions().timeZone,
     sleepAtMs: live.sleepAtMs,
     wakeAtMs: live.wakeAtMs,
     ...derived,
@@ -36,6 +42,7 @@ export function applyLiveState(data: AppData, live: LiveState, nowMs: number): A
         sanitizeSegments(live.segments.map((s) => ({ ...s }))),
         live.wakeAtMs,
         live.cycleId,
+        live.unknownIntervals,
       ),
     },
     closedAtMs: null,
@@ -45,6 +52,11 @@ export function applyLiveState(data: AppData, live: LiveState, nowMs: number): A
     createdAtMs: prev?.createdAtMs ?? nowMs,
     updatedAtMs: nowMs,
   };
+  if (prev && live.revision !== undefined) {
+    const unchanged =
+      JSON.stringify({ ...cycle, updatedAtMs: prev.updatedAtMs }) === JSON.stringify(prev);
+    if (unchanged) cycle.updatedAtMs = prev.updatedAtMs;
+  }
 
   // 新周期比旧周期晚：把旧周期关掉（结束时间 = 新周期的入睡时刻），
   // 同时封口旧会话里没结束的段，否则历史里会留下一个永远“进行中”的段。

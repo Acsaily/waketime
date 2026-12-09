@@ -34,9 +34,28 @@ public final class TimerMath {
         return Math.min(Math.max(0L, nowMs - state.wakeAtMs), total);
     }
 
+    public static long unknownMs(TimerState state, long nowMs) {
+        java.util.List<long[]> spans = new java.util.ArrayList<>();
+        for (int i = 0; i < state.unknownIntervals.length(); i++) {
+            org.json.JSONObject u = state.unknownIntervals.optJSONObject(i);
+            if (u == null) continue;
+            long start = Math.max(state.wakeAtMs, u.optLong("startAtMs"));
+            long end = Math.min(nowMs, u.isNull("endAtMs") ? nowMs : u.optLong("endAtMs"));
+            if (end > start) spans.add(new long[] { start, end });
+        }
+        spans.sort(java.util.Comparator.comparingLong(s -> s[0]));
+        long end = state.wakeAtMs;
+        long total = 0L;
+        for (long[] span : spans) {
+            total += Math.max(0L, span[1] - Math.max(end, span[0]));
+            end = Math.max(end, span[1]);
+        }
+        return total;
+    }
+
     /** 实际清醒包含暂停空档，但排除补觉；补觉不会挪动 targetAt。 */
     public static long awakeMs(TimerState state, long nowMs) {
-        return Math.max(0L, nowMs - state.wakeAtMs - napMs(state, nowMs));
+        return Math.max(0L, nowMs - state.wakeAtMs - napMs(state, nowMs) - unknownMs(state, nowMs));
     }
 
     public static long totalSleepMs(TimerState state, long nowMs) {

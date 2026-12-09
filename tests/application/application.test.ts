@@ -4,6 +4,7 @@ import {
   defaultData,
   buildDayTxt,
   buildBackupJson,
+  applyLiveState,
   buildPdfBlocks,
   type FilePort,
   type AppData,
@@ -113,6 +114,9 @@ function fixture({
         throw e;
       }
       return clone(state);
+    },
+    async captureBackupState() {
+      return { state: clone(state), capturedAtMs: time };
     },
     async startCycle(input) {
       calls.push('startCycle');
@@ -382,7 +386,7 @@ describe('application coordination without React', () => {
   );
 
   it('explicit restore cannot override a future main through the real store guard', async () => {
-    const future = JSON.stringify({ ...historyData(), schemaVersion: 4 });
+    const future = JSON.stringify({ ...historyData(), schemaVersion: 5 });
     let raw = future;
     let writes = 0;
     const store = createBrowserRecordStore({
@@ -742,7 +746,7 @@ describe('application coordination without React', () => {
     await expect(
       f.app.readRestoreFile({
         async text() {
-          return JSON.stringify({ ...legacy, schemaVersion: 4 });
+          return JSON.stringify({ ...legacy, schemaVersion: 5 });
         },
       }),
     ).rejects.toThrow('不兼容');
@@ -1144,7 +1148,25 @@ describe('application coordination without React', () => {
       },
       {
         name: `waketime-backup-${new Date(exportClock()).toISOString().slice(0, 10)}.json`,
-        text: buildBackupJson(data.cycles, data.settings, exportClock),
+        text: JSON.stringify(
+          {
+            ...JSON.parse(
+              buildBackupJson(
+                applyLiveState(data, f.nativeState(), exportClock()).cycles,
+                data.settings,
+                exportClock,
+              ),
+            ),
+            exportScope: 'full',
+            capturedAtMs: exportClock(),
+            timerState: f.nativeState(),
+            unknownIntervals: [],
+            dayResolutions: [],
+            statisticsVersion: 2,
+          },
+          null,
+          2,
+        ),
       },
     ]);
     expect(f.sharedFiles[0].text).toContain('exported note');
@@ -1152,15 +1174,17 @@ describe('application coordination without React', () => {
     const single = JSON.parse(f.sharedFiles[1].text);
     const backup = JSON.parse(f.sharedFiles[2].text);
     expect(single).toMatchObject({
-      schemaVersion: 3,
+      schemaVersion: 4,
       exportedAtMs: exportClock(),
       cycles: [selected],
       cycleSummaries: [{ cycleId: base, awakeMs: 5 * H }],
     });
     expect(backup).toMatchObject({
-      schemaVersion: 3,
+      schemaVersion: 4,
+      exportScope: 'full',
+      capturedAtMs: exportClock(),
       exportedAtMs: exportClock(),
-      cycles: data.cycles,
+      cycles: applyLiveState(data, f.nativeState(), exportClock()).cycles,
     });
     expect(backup.cycleSummaries).toHaveLength(2);
     expect(f.pdfRequests).toEqual([
@@ -1258,7 +1282,7 @@ describe('application coordination without React', () => {
     expect(await f.app.exportRecords('pdf', base)).toContain('2 KB');
     await f.app.exportRecords('json', base);
     expect(f.calls.find((c) => c.startsWith(`share:waketime-${base}.json:`))).toContain(
-      '"schemaVersion": 3',
+      '"schemaVersion": 4',
     );
     expect(f.saves).toHaveLength(n);
   });

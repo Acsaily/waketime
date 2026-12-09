@@ -1,6 +1,11 @@
 // 原生侧（Java）返回的数据形状
 import type { CategoryId } from '../modules/classification/index';
-import type { Segment } from '../modules/time-tracking/index';
+import type {
+  Segment,
+  Cycle,
+  ReviewBoundary,
+  UnconfirmedInterval,
+} from '../modules/time-tracking/index';
 
 /** 原生桥沿用领域分类与活动段的序列化字段。 */
 export type SegmentCategory = CategoryId;
@@ -17,9 +22,17 @@ export interface LiveState {
   notificationsEnabled: boolean;
   clockAnomaly: boolean;
   segments: TimerSegment[];
+  lifecycle?: Cycle['lifecycle'];
+  reviewBoundary?: ReviewBoundary;
+  unknownIntervals?: UnconfirmedInterval[];
+  revision?: number;
+  maintenanceOperationId?: string;
+  completedOperationId?: string;
 }
 
 export interface DeviceInfo {
+  packageName?: string;
+  versionName?: string;
   sdkInt: number;
   androidRelease: string;
   model: string;
@@ -34,7 +47,12 @@ import type { AppData, LoadResult } from './recordCodec';
 export interface TimerPort {
   readonly isNativePlatform: boolean;
   getState(): Promise<LiveState>;
-  startCycle(options: { cycleId: string; sleepAtMs: number; wakeAtMs: number }): Promise<LiveState>;
+  startCycle(options: {
+    cycleId: string;
+    sleepAtMs: number;
+    wakeAtMs: number;
+    expectedRevision?: number;
+  }): Promise<LiveState>;
   lap(options: { note?: string }): Promise<LiveState>;
   restartSession(): Promise<LiveState>;
   setNote(options: { segmentId: string; note: string }): Promise<LiveState>;
@@ -53,6 +71,18 @@ export interface TimerPort {
   endNap(): Promise<LiveState>;
   endSession(): Promise<LiveState>;
   closeCycle(): Promise<LiveState>;
+  confirmAwake?(options: {
+    startAtMs: number;
+    endAtMs: number;
+    expectedRevision: number;
+  }): Promise<LiveState>;
+  replaceStateIfUnchanged?(options: {
+    expectedRevision: number;
+    candidate: LiveState;
+    operationId: string;
+  }): Promise<LiveState>;
+  finishMaintenance?(options: { operationId: string }): Promise<LiveState>;
+  captureBackupState?(): Promise<{ state: LiveState; capturedAtMs: number }>;
 }
 
 export interface DevicePort {
@@ -70,9 +100,21 @@ export interface PdfBlock {
   right?: string;
 }
 
+export interface RecoveryOperation {
+  operationId: string;
+  expectedRevision: number;
+  before: AppData;
+  candidate: AppData;
+  nativeCandidate: LiveState;
+  phase: 'prepared' | 'history-verified';
+}
+
 export interface RecordStorePort {
   load(): Promise<LoadResult>;
   save(data: AppData): Promise<void>;
+  prepareRecovery?(operation: RecoveryOperation): Promise<void>;
+  loadRecovery?(): Promise<RecoveryOperation | null>;
+  completeRecovery?(operationId: string): Promise<void>;
 }
 
 export interface ClockPort {

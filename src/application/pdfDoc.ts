@@ -56,6 +56,11 @@ export function buildPdfBlocks(
     kind: 'para',
     text: `实际清醒 ${formatHuman(totals.awakeMs)}；${categorySummaryText(totals, categories)}`,
   });
+  if (totals.unknownMs > 0)
+    blocks.push({
+      kind: 'para',
+      text: `待确认 ${formatHuman(totals.unknownMs)}（不计清醒或睡眠）`,
+    });
   blocks.push({
     kind: 'para',
     text: '补觉不计清醒，未分类含暂停空档；参考截止为主睡眠开始 + 24 小时，不因补觉顺延。',

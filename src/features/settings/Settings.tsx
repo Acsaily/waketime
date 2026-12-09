@@ -6,6 +6,7 @@ import {
   categoryConflicts,
   type RestoreBackup,
   type CategoryResolutions,
+  type RestorePlan,
 } from '../../application/index';
 
 type Message = { text: string; error: boolean } | null;
@@ -20,6 +21,9 @@ export function Settings({ api }: { api: AppApi }) {
   const [feedbackMsg, setFeedbackMsg] = useState<Message>(null);
   const [pendingRestore, setPendingRestore] = useState<RestoreBackup | null>(null);
   const [resolutions, setResolutions] = useState<CategoryResolutions>({});
+  const [resumeId, setResumeId] = useState('');
+  const [resumePlan, setResumePlan] = useState<RestorePlan | null>(null);
+  const [resumeHistoryMode, setResumeHistoryMode] = useState<'merge' | 'overwrite'>('merge');
   const conflicts = pendingRestore
     ? categoryConflicts(data.settings.categories, pendingRestore.categories)
     : [];
@@ -59,6 +63,8 @@ export function Settings({ api }: { api: AppApi }) {
   const onRestoreFile = (file: File) =>
     void perform('data', async () => {
       setPendingRestore(null);
+      setResumePlan(null);
+      setResumeId('');
       const backup = await api.readRestoreFile(file);
       setResolutions({});
       setPendingRestore(backup);
@@ -75,6 +81,17 @@ export function Settings({ api }: { api: AppApi }) {
       return;
     void perform('data', async () => {
       const count = pendingRestore.cycles.length;
+      if (resumeId) {
+        const plan = await api.previewRestore(
+          pendingRestore,
+          { historyMode: mode, currentMode: resumeId === ':none' ? 'no-resume' : 'resume-backup' },
+          resolutions,
+          resumeId === ':none' ? undefined : { cycleId: resumeId, confirmGapAwake: false },
+        );
+        setResumePlan(plan);
+        setResumeHistoryMode(mode);
+        return '请核对预览，再确认接续。';
+      }
       await api.restore(pendingRestore, mode, resolutions);
       setPendingRestore(null);
       return `已${mode === 'overwrite' ? '覆盖' : '合并'}恢复 ${count} 个周期及分类目录；本机通知与常用备注设置未改动，当前原生活动周期保留`;
@@ -315,6 +332,13 @@ export function Settings({ api }: { api: AppApi }) {
           >
             全量备份 JSON
           </button>
+          <button
+            className="btn ghost"
+            disabled={busy}
+            onClick={() => void perform('data', () => api.exportRecords('history'))}
+          >
+            仅导出历史（不可接续）
+          </button>
           <button className="btn" disabled={busy} onClick={() => fileRef.current?.click()}>
             从备份恢复
           </button>
@@ -338,7 +362,10 @@ export function Settings({ api }: { api: AppApi }) {
           <div className="restore-preview">
             <p className="hint">
               备份：{pendingRestore.cycles.length} 个周期，{pendingRestore.categories.length}{' '}
-              个分类。恢复保留本机通知与常用备注设置；正在使用的原生活动周期不会被备份替换。
+              个分类。默认保留本机当前周期；历史开放记录不会自动接续。
+              {pendingRestore.capturedAtMs
+                ? ` 备份时刻：${new Date(pendingRestore.capturedAtMs).toLocaleString()}`
+                : ' 备份时刻未知。'}
             </p>
             {conflicts.map((conflict) => (
               <label className="field" key={conflict.id}>
@@ -364,6 +391,91 @@ export function Settings({ api }: { api: AppApi }) {
                 </select>
               </label>
             ))}
+            {!pendingRestore.partial && isNativePlatform ? (
+              <div className="field">
+                <label>接续备份周期（需明确确认）</label>
+                <select
+                  aria-label="接续备份周期"
+                  value={resumeId}
+                  disabled={busy}
+                  onChange={(e) => {
+                    setResumeId(e.target.value);
+                    setResumePlan(null);
+                  }}
+                >
+                  <option value="">保留本机当前周期（仅恢复历史）</option>
+                  <option value=":none">不接续任何周期</option>
+                  {pendingRestore.cycles
+                    .filter((c) => c.closedAtMs === null && c.session)
+                    .map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.id} · 起床 {new Date(c.wakeAtMs).toLocaleString()} ·{' '}
+                        {c.session?.segments.length} 段
+                      </option>
+                    ))}
+                </select>
+                {resumeId && (
+                  <p className="hint">
+                    备份与本机之间未记录的时间保留为待确认，不会计入清醒或睡眠。
+                  </p>
+                )}
+              </div>
+            ) : null}
+            {resumePlan ? (
+              <div className="field">
+                <p role="status">
+                  {resumeId === ':none'
+                    ? '预览：保留已记录事实，不接续计时。'
+                    : `预览：接续 ${resumePlan.nativeCandidate?.cycleId}，保留已记录段，空档待确认。`}
+                  {resumePlan.nativeCandidate?.unknownIntervals?.map((u) => (
+                    <span key={u.id}>
+                      {' '}
+                      {new Date(u.startAtMs).toLocaleString()} —{' '}
+                      {u.endAtMs ? new Date(u.endAtMs).toLocaleString() : '现在'}。
+                    </span>
+                  ))}
+                </p>
+                <button
+                  className="btn primary"
+                  disabled={busy}
+                  onClick={() =>
+                    void perform('data', async () => {
+                      await api.commitRestore(resumePlan);
+                      setPendingRestore(null);
+                      setResumePlan(null);
+                      return resumeId === ':none'
+                        ? '已恢复历史，未接续任何周期'
+                        : '已恢复并接续备份周期';
+                    })
+                  }
+                >
+                  {resumeId === ':none' ? '确认不接续' : '保留空档未知并接续'}
+                </button>
+                {resumePlan.quickConfirmation && (
+                  <button
+                    className="btn"
+                    disabled={busy || unresolved}
+                    onClick={() =>
+                      void perform('data', async () => {
+                        if (!window.confirm('确认本次短空档一直清醒？')) return '已取消确认';
+                        const plan = await api.previewRestore(
+                          pendingRestore,
+                          { historyMode: resumeHistoryMode, currentMode: 'resume-backup' },
+                          resolutions,
+                          { cycleId: resumeId, confirmGapAwake: true },
+                        );
+                        await api.commitRestore(plan);
+                        setPendingRestore(null);
+                        setResumePlan(null);
+                        return '已确认短空档并接续';
+                      })
+                    }
+                  >
+                    确认短空档为清醒并接续
+                  </button>
+                )}
+              </div>
+            ) : null}
             <div className="buttons-grid restore-actions">
               <button
                 className="btn primary"
@@ -419,7 +531,8 @@ export function Settings({ api }: { api: AppApi }) {
           <span>关于</span>
         </div>
         <p className="tiny">
-          清醒时光单机版 v{version} · 包名 com.personal.waketime.offline
+          清醒时光单机版 v{device?.versionName ?? version} · 包名{' '}
+          {device?.packageName ?? 'com.personal.waketime.offline'}
           {device
             ? ` · ${device.manufacturer} ${device.model} · Android ${device.androidRelease} (SDK ${device.sdkInt}) · WebView ${device.webViewVersion}`
             : ''}

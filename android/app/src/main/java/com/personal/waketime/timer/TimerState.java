@@ -37,6 +37,8 @@ public final class TimerState {
         public String category = CATEGORY_UNCLASSIFIED;
         public String source = "app";
         public String splitFromId = "";
+        public String origin = "legacy";
+        public String confirmation = "legacy";
 
         public boolean isOpen() {
             return endAtMs == 0L;
@@ -53,6 +55,8 @@ public final class TimerState {
             o.put("note", note);
             o.put("category", categoryOrDefault(category));
             o.put("source", source);
+            o.put("origin", origin);
+            o.put("confirmation", confirmation);
             if (!splitFromId.isEmpty()) o.put("splitFromId", splitFromId);
             return o;
         }
@@ -68,6 +72,8 @@ public final class TimerState {
             s.note = o.optString("note", "");
             s.category = categoryOrDefault(o.optString("category", CATEGORY_UNCLASSIFIED));
             s.source = o.optString("source", "app");
+            s.origin = o.optString("origin", "legacy");
+            s.confirmation = o.optString("confirmation", "legacy");
             s.splitFromId = o.optString("splitFromId", "");
             return s;
         }
@@ -87,6 +93,14 @@ public final class TimerState {
     public long lastWallMs;
     public long lastMonoMs;
     public final List<Segment> segments = new ArrayList<>();
+    public String lifecycle = "active";
+    public long limitAtMs;
+    public long blockedAtMs;
+    public JSONArray unknownIntervals = new JSONArray();
+    public JSONArray confirmations = new JSONArray();
+    public long revision;
+    public String maintenanceOperationId = "";
+    public String completedOperationId = "";
 
     public Segment openSegment() {
         for (int i = segments.size() - 1; i >= 0; i--) {
@@ -128,6 +142,11 @@ public final class TimerState {
             }
         }
         if (earliest.startAtMs <= wakeAtMs) return false;
+        for (int i = 0; i < unknownIntervals.length(); i++) {
+            JSONObject u = unknownIntervals.optJSONObject(i);
+            if (u != null && u.optLong("startAtMs") < earliest.startAtMs
+                    && (u.isNull("endAtMs") || u.optLong("endAtMs") > wakeAtMs)) return false;
+        }
         Segment gap = new Segment();
         gap.id = gapId;
         gap.startAtMs = wakeAtMs;
@@ -135,6 +154,8 @@ public final class TimerState {
         // 旧空档可能早于本次开机；0 表示没有可信的单调钟起点。
         gap.endMonoMs = earliest.startMonoMs;
         gap.note = "起床后未记录（补齐）";
+        gap.origin = "system-gap";
+        gap.confirmation = "inferred";
         segments.add(earliestIndex, gap);
         renumberSegments();
         return true;
@@ -143,6 +164,15 @@ public final class TimerState {
     public String toJson() {
         try {
             JSONObject o = new JSONObject();
+            o.put("stateVersion", 2);
+            o.put("lifecycle", lifecycle);
+            o.put("limitAtMs", limitAtMs);
+            o.put("blockedAtMs", blockedAtMs);
+            o.put("unknownIntervals", unknownIntervals);
+            o.put("confirmations", confirmations);
+            o.put("revision", revision);
+            o.put("maintenanceOperationId", maintenanceOperationId);
+            o.put("completedOperationId", completedOperationId);
             o.put("cycleId", cycleId);
             o.put("sleepAtMs", sleepAtMs);
             o.put("wakeAtMs", wakeAtMs);
@@ -169,7 +199,19 @@ public final class TimerState {
         if (json == null || json.trim().isEmpty()) return null;
         try {
             JSONObject o = new JSONObject(json);
+            if (!o.has("status") || !o.has("cycleId") || o.optJSONArray("segments") == null) return null;
+            if (o.optInt("stateVersion", 1) > 2) throw new IllegalStateException("计时数据来自较新版本");
             TimerState s = new TimerState();
+            s.lifecycle = o.optString("lifecycle", "active");
+            JSONObject boundary = o.optJSONObject("reviewBoundary");
+            s.limitAtMs = boundary != null ? boundary.optLong("limitAtMs") : o.optLong("limitAtMs");
+            s.blockedAtMs = boundary != null ? boundary.optLong("blockedAtMs") : o.optLong("blockedAtMs");
+            if (boundary != null && boundary.optJSONArray("confirmations") != null) s.confirmations = boundary.optJSONArray("confirmations");
+            if (o.optJSONArray("unknownIntervals") != null) s.unknownIntervals = o.optJSONArray("unknownIntervals");
+            if (o.optJSONArray("confirmations") != null) s.confirmations = o.optJSONArray("confirmations");
+            s.revision = o.optLong("revision");
+            s.maintenanceOperationId = o.optString("maintenanceOperationId", "");
+            s.completedOperationId = o.optString("completedOperationId", "");
             s.cycleId = o.optString("cycleId", "");
             s.sleepAtMs = o.optLong("sleepAtMs", 0L);
             s.wakeAtMs = o.optLong("wakeAtMs", 0L);
@@ -190,6 +232,10 @@ public final class TimerState {
                     if (so != null) s.segments.add(Segment.fromJson(so));
                 }
             }
+            if (!STATUS_IDLE.equals(s.status) && !STATUS_RUNNING.equals(s.status) && !STATUS_ENDED.equals(s.status)) return null;
+            if (!"active".equals(s.lifecycle) && !"needs-review".equals(s.lifecycle) && !"closed".equals(s.lifecycle)) return null;
+            if (STATUS_IDLE.equals(s.status) && (!s.cycleId.isEmpty() || !s.segments.isEmpty())) return null;
+            if (!STATUS_IDLE.equals(s.status) && (s.cycleId.isEmpty() || s.sessionId.isEmpty() || s.wakeAtMs <= s.sleepAtMs)) return null;
             return s;
         } catch (JSONException e) {
             return null;

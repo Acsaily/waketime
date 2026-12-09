@@ -283,6 +283,13 @@ export function assertSafeAdbArgs(args, options = {}) {
   }
   if (command === 'install' && args.length === 3 && args[1] === '-r' && /\.apk$/i.test(args[2]))
     return;
+  if (
+    command === 'install' &&
+    args.length === 2 &&
+    options.authorizedFreshInstall === true &&
+    /\.apk$/i.test(args[1])
+  )
+    return;
   throw new MumuGuardError('UNSAFE_ADB', `adb command not allowlisted: ${command}`, { args });
 }
 
@@ -402,6 +409,7 @@ export function createMumuDevice(options) {
     evidenceDir = null,
     clock = Date.now,
     sleep = sleepMs,
+    authorizedFreshInstall = false,
   } = options;
 
   const adb = assertExistingFile(adbPath, 'adb');
@@ -454,6 +462,7 @@ export function createMumuDevice(options) {
     assertSafeAdbArgs(args, {
       packageName,
       allowInternalRm: optionsArg.allowInternalRm === true,
+      authorizedFreshInstall,
     });
     const full = ['-s', serial, ...args];
     const result = runProgram(adb, full, optionsArg.timeoutMs ?? 30_000);
@@ -695,6 +704,36 @@ export function createMumuDevice(options) {
     return { apk, output: output.trim() };
   }
 
+  /** Explicitly authorized clean installation, never an upgrade or overwrite. */
+  function installFresh(apkPath) {
+    if (!authorizedFreshInstall)
+      throw new MumuGuardError(
+        'INSTALL_AUTHORIZATION',
+        'fresh installation requires explicit test-instance authorization',
+      );
+    const apk = assertExistingFile(apkPath, 'APK');
+    if (!/\.apk$/i.test(apk)) throw new MumuGuardError('APK_EXTENSION', 'not an APK');
+    verifyIdentity();
+    const current = assertForeground(LAUNCHER_PACKAGES);
+    const existing = dumpsysPackage();
+    if (
+      existing.status !== 0 ||
+      !/Unable to find package|Unknown package/i.test(decodeText(existing.stdout))
+    )
+      throw new MumuGuardError(
+        'PACKAGE_EXISTS',
+        'target package existence is not definitively absent',
+      );
+    const result = runAdb(['install', apk], {
+      timeoutMs: 180_000,
+      note: 'explicit fresh isolated test install',
+    });
+    if (!/Success/i.test(decodeText(result.stdout)))
+      throw new MumuGuardError('INSTALL_FAILED', 'fresh install failed');
+    observeTransition(current, [packageName, ...LAUNCHER_PACKAGES]);
+    return result;
+  }
+
   function stageSyntheticFixture(filePath, optIn) {
     if (optIn !== 'synthetic') {
       throw new MumuGuardError('FIXTURE_OPT_IN', 'staging requires explicit synthetic-only opt-in');
@@ -779,6 +818,7 @@ export function createMumuDevice(options) {
     forceStopApp,
     setNotificationShade,
     installUpgrade,
+    installFresh,
     stageSyntheticFixture,
     logcat,
   };

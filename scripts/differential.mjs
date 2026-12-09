@@ -54,7 +54,7 @@ const fields = new Set(
 );
 // Field paths use only a controlled vocabulary; arrays and dynamic map keys are
 // anonymized. Array order is significant; plain object property order is not.
-function compare(a, b) {
+function compare(a, b, approvedSchema4 = false, comparisonCapture = undefined) {
   const counts = {};
   function add(path, type) {
     const key = `${path || 'root'}:${type}`;
@@ -75,6 +75,31 @@ function compare(a, b) {
     ) {
       for (const k of new Set([...Object.keys(x), ...Object.keys(y)])) {
         const next = `${path}.${fields.has(k) ? k : '<field>'}`;
+        // Schema-4 additions are explicitly checked, not wildcard-filtered.
+        // The baseline self-test still compares old versus old without exemptions.
+        if (approvedSchema4 && !Object.hasOwn(x, k) && Object.hasOwn(y, k)) {
+          if (
+            k === 'unknownMs' &&
+            y[k] === 0 &&
+            (path === '.summaries[].summary' ||
+              path === '.summaries[].<field>' ||
+              path === '.exports.json.cycleSummaries[]')
+          )
+            continue;
+          if (k === 'statisticsVersion' && path === '.exports.json' && y[k] === 2) continue;
+          if (k === 'schemaVersion' && path === '.backupResult.result' && y[k] >= 1 && y[k] <= 3)
+            continue;
+          if (k === 'capturedAtMs' && path === '.backupResult.result' && y[k] === comparisonCapture)
+            continue;
+        }
+        if (
+          approvedSchema4 &&
+          k === 'schemaVersion' &&
+          x[k] === 3 &&
+          y[k] === 4 &&
+          ['.parsed', '.exports.json', '.restores[].result', '.operations[]'].includes(path)
+        )
+          continue;
         if (!Object.hasOwn(x, k) || !Object.hasOwn(y, k)) add(next, 'presence');
         else visit(x[k], y[k], next);
       }
@@ -383,7 +408,13 @@ function main() {
     for (const zone of item.onlyZone ? [item.onlyZone] : zones.slice(0, 2)) {
       const old = execute('baseline', item.text, zone, item.now),
         candidate = execute('candidate', item.text, zone, item.now);
-      const diff = compare(old, candidate);
+      let inputCapture;
+      try {
+        inputCapture = JSON.parse(item.text).exportedAtMs;
+      } catch {
+        /* malformed input */
+      }
+      const diff = compare(old, candidate, true, inputCapture);
       const oldPreservation = preservation(item.text, old);
       const preserved = preservation(item.text, candidate);
       const equal = total(diff) === 0;

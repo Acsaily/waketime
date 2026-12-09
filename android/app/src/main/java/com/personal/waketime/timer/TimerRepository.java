@@ -23,12 +23,19 @@ public class TimerRepository {
     private final KeyValueStore store;
     private final Clock clock;
     private TimerState state;
+    private boolean writeUncertain;
+    private void requireCertain() {
+        if (writeUncertain) throw new IllegalStateException("原生保存结果不确定，须重新启动进程核对");
+    }
 
     public TimerRepository(KeyValueStore store, Clock clock) {
         this.store = store;
         this.clock = clock;
-        TimerState loaded = TimerState.fromJson(store.get(KEY_STATE, null));
+        String persisted = store.get(KEY_STATE, null);
+        TimerState loaded = TimerState.fromJson(persisted);
+        if (persisted != null && loaded == null) throw new IllegalStateException("原生计时数据无法读取，停止写入");
         state = loaded != null ? loaded : new TimerState();
+        if (!state.maintenanceOperationId.isEmpty()) return;
         detectClockAnomaly();
         boolean repaired = state.repairWakeGap();
         if (!state.cycleId.isEmpty() && state.targetAtMs != TimerMath.targetAt(state.sleepAtMs)) {
@@ -36,14 +43,150 @@ public class TimerRepository {
             repaired = true;
         }
         if (repaired) commit(state, clock.wallMs(), clock.monoMs());
+        reviewIfDue();
     }
 
     public synchronized TimerState getState() {
-        detectClockAnomaly();
+        requireCertain();
+        if (state.maintenanceOperationId.isEmpty()) {
+            detectClockAnomaly();
+            reviewIfDue();
+        }
         return state;
     }
 
+    /** Isolated read-only projection at one capture instant. */
+    public static final class Capture {
+        public final TimerState state;
+        public final long capturedAtMs;
+        Capture(TimerState state, long capturedAtMs) {
+            this.state = state;
+            this.capturedAtMs = capturedAtMs;
+        }
+    }
+
+    public synchronized Capture captureBackupState() {
+        requireCertain();
+        if (!state.maintenanceOperationId.isEmpty()) throw new IllegalStateException("恢复维护中，不能生成完整备份");
+        long wall = clock.wallMs();
+        TimerState candidate = TimerState.fromJson(state.toJson());
+        long mono = clock.monoMs();
+        if (candidate.lastMonoMs > 0L && candidate.lastWallMs > 0L && candidate.bootId.equals(clock.bootId()) && TimerMath.detectClockAnomaly(wall - candidate.lastWallMs, mono - candidate.lastMonoMs)) candidate.clockAnomaly = true;
+        ReviewPolicy.freezeIfDue(candidate, wall, mono, clock.bootId());
+        return new Capture(candidate, wall);
+    }
+
+    /** Candidate and persistent gate are published in the same preferences commit. */
+    public synchronized TimerState replaceStateIfUnchanged(long expectedRevision, String candidateJson, String operationId) {
+        requireCertain();
+        if (operationId == null || operationId.isEmpty()) throw new IllegalArgumentException("缺少操作编号");
+        if (operationId.equals(state.maintenanceOperationId) || operationId.equals(state.completedOperationId)) return state;
+        if (!state.maintenanceOperationId.isEmpty()) throw new IllegalStateException("另一个恢复操作尚未完成");
+        reviewIfDue();
+        if (state.revision != expectedRevision) throw new IllegalStateException("计时记录已变化，请重新预览");
+        TimerState candidate = TimerState.fromJson(candidateJson);
+        if (candidate == null) throw new IllegalArgumentException("候选计时状态不合法");
+        long wall = clock.wallMs();
+        long mono = clock.monoMs();
+        candidate.notificationsEnabled = state.notificationsEnabled;
+        candidate.bootId = clock.bootId();
+        candidate.clockAnomaly = false;
+        candidate.sessionStartedMonoMs = 0L;
+        candidate.completedOperationId = state.completedOperationId;
+        for (TimerState.Segment s : candidate.segments) {
+            long anchor = mono - (wall - s.startAtMs);
+            s.startMonoMs = s.isOpen() && s.startAtMs <= wall ? Math.max(0L, anchor) : 0L;
+            s.endMonoMs = 0L;
+        }
+        if (TimerState.STATUS_RUNNING.equals(candidate.status)) {
+            candidate.sessionStartedMonoMs = Math.max(0L, mono - (wall - candidate.sessionStartedAtMs));
+        }
+        candidate.maintenanceOperationId = operationId;
+        commit(candidate, wall, mono);
+        return state;
+    }
+
+    public synchronized TimerState finishMaintenance(String operationId) {
+        requireCertain();
+        if (operationId.equals(state.completedOperationId) && state.maintenanceOperationId.isEmpty()) return state;
+        if (!operationId.equals(state.maintenanceOperationId)) throw new IllegalStateException("恢复操作编号不匹配");
+        TimerState candidate = TimerState.fromJson(state.toJson());
+        candidate.maintenanceOperationId = "";
+        candidate.completedOperationId = operationId;
+        commit(candidate, clock.wallMs(), clock.monoMs());
+        return state;
+    }
+
+    private void reviewIfDue() {
+        TimerState candidate = TimerState.fromJson(state.toJson());
+        if (ReviewPolicy.freezeIfDue(candidate, clock.wallMs(), clock.monoMs(), clock.bootId())) {
+            commit(candidate, clock.wallMs(), clock.monoMs());
+        }
+    }
+
+    public synchronized TimerState confirmAwake(long startAtMs, long endAtMs, long expectedRevision) {
+        requireCertain();
+        reviewIfDue();
+        if (!state.maintenanceOperationId.isEmpty() || state.revision != expectedRevision || !"needs-review".equals(state.lifecycle)) throw new IllegalStateException("待确认记录已变化");
+        long now = clock.wallMs();
+        long mono = clock.monoMs();
+        if (startAtMs < state.wakeAtMs || endAtMs <= startAtMs || endAtMs > now) throw new IllegalArgumentException("确认时间不合法");
+        TimerState candidate = TimerState.fromJson(state.toJson());
+        org.json.JSONArray remaining = new org.json.JSONArray();
+        boolean confirmed = false;
+        try {
+            for (int i = 0; i < candidate.unknownIntervals.length(); i++) {
+                org.json.JSONObject u = candidate.unknownIntervals.getJSONObject(i);
+                long start = u.getLong("startAtMs");
+                long end = u.isNull("endAtMs") ? now : u.getLong("endAtMs");
+                if (!confirmed && startAtMs >= start && endAtMs <= end) {
+                    confirmed = true;
+                    if (start < startAtMs) remaining.put(new org.json.JSONObject(u.toString()).put("endAtMs", startAtMs));
+                    if (endAtMs < end) remaining.put(new org.json.JSONObject(u.toString()).put("id", u.getString("id") + ":remaining").put("startAtMs", endAtMs).put("endAtMs", end));
+                } else remaining.put(u);
+            }
+            if (!confirmed) throw new IllegalArgumentException("请选择待确认区间内的时间");
+            candidate.confirmations.put(new org.json.JSONObject().put("startAtMs", startAtMs).put("endAtMs", endAtMs).put("resumeAtMs", now));
+        } catch (org.json.JSONException e) { throw new IllegalStateException(e); }
+        candidate.unknownIntervals = remaining;
+        TimerState.Segment known = newSegment(startAtMs, 0L, TimerState.CATEGORY_UNCLASSIFIED);
+        known.endAtMs = endAtMs;
+        known.origin = "explicit";
+        known.confirmation = "confirmed";
+        candidate.segments.add(known);
+        candidate.segments.add(newSegment(now, mono, TimerState.CATEGORY_UNCLASSIFIED));
+        candidate.segments.sort(java.util.Comparator.comparingLong(s -> s.startAtMs));
+        candidate.lifecycle = "active";
+        candidate.status = TimerState.STATUS_RUNNING;
+        candidate.limitAtMs = now + 43_200_000L;
+        candidate.blockedAtMs = 0L;
+        candidate.bootId = clock.bootId();
+        candidate.sessionStartedAtMs = now;
+        candidate.sessionStartedMonoMs = mono;
+        commit(candidate, now, mono);
+        return state;
+    }
+
+    private void requireOrdinaryWrite() {
+        if (writeUncertain) throw new IllegalStateException("原生保存结果不确定，须重新启动进程核对");
+        reviewIfDue();
+        if (!state.maintenanceOperationId.isEmpty() || "needs-review".equals(state.lifecycle)) {
+            throw new IllegalStateException("作息需要确认，请打开 App 处理");
+        }
+    }
+
     public synchronized TimerState startCycle(String cycleId, long sleepAtMs, long wakeAtMs) {
+        return startCycle(cycleId, sleepAtMs, wakeAtMs, null);
+    }
+
+    public synchronized TimerState startCycle(String cycleId, long sleepAtMs, long wakeAtMs, Long expectedRevision) {
+        requireOrdinaryWrite();
+        if (expectedRevision != null && state.revision != expectedRevision) throw new IllegalStateException("计时记录已变化，请重新读取后开始下一周期");
+        if (!state.cycleId.isEmpty()) {
+            long latest = state.wakeAtMs;
+            for (TimerState.Segment part : state.segments) latest = Math.max(latest, part.isOpen() ? part.startAtMs : part.endAtMs);
+            if (sleepAtMs <= latest) throw new IllegalArgumentException("入睡与已有记录重叠，请补录重建");
+        }
         long now = clock.wallMs();
         long mono = clock.monoMs();
         if (cycleId == null || cycleId.trim().isEmpty()) throw new IllegalArgumentException("缺少 cycleId");
@@ -55,6 +198,7 @@ public class TimerRepository {
         s.sleepAtMs = sleepAtMs;
         s.wakeAtMs = wakeAtMs;
         s.targetAtMs = TimerMath.targetAt(sleepAtMs);
+        s.limitAtMs = wakeAtMs + TimerMath.DAY_MS;
         s.status = TimerState.STATUS_RUNNING;
         s.sessionId = UUID.randomUUID().toString();
         s.sessionStartedAtMs = now;
@@ -64,6 +208,7 @@ public class TimerRepository {
         // 首段从实际起床开始；早于本次开机则没有可信的单调钟起点。
         long wakeMono = mono - (now - wakeAtMs);
         s.segments.add(newSegment(wakeAtMs, Math.max(0L, wakeMono), TimerState.CATEGORY_UNCLASSIFIED));
+        ReviewPolicy.freezeIfDue(s, now, mono, clock.bootId());
         commit(s, now, mono);
         return state;
     }
@@ -80,6 +225,8 @@ public class TimerRepository {
         close(current, boundary, mono);
         if (note != null && !note.isEmpty()) current.note = note;
         current.source = source == null ? "app" : source;
+        current.origin = "explicit";
+        current.confirmation = "confirmed";
         s.segments.add(newSegment(boundary, mono, TimerState.CATEGORY_UNCLASSIFIED));
         s.bootId = clock.bootId();
         commit(s, now, mono);
@@ -88,7 +235,10 @@ public class TimerRepository {
 
     public synchronized TimerState setNote(String segmentId, String note) {
         TimerState s = copy();
-        find(s, segmentId).note = note == null ? "" : note;
+        TimerState.Segment segment = find(s, segmentId);
+        segment.note = note == null ? "" : note;
+        segment.origin = "explicit";
+        segment.confirmation = "confirmed";
         commit(s, clock.wallMs(), clock.monoMs());
         return state;
     }
@@ -100,6 +250,8 @@ public class TimerRepository {
         requireOpenCategoryUnchanged(segment, category);
         segment.note = note == null ? "" : note;
         segment.category = category;
+        segment.origin = "explicit";
+        segment.confirmation = "confirmed";
         commit(s, clock.wallMs(), clock.monoMs());
         return state;
     }
@@ -132,6 +284,8 @@ public class TimerRepository {
         first.endMonoMs = second.endMonoMs;
         first.note = mergeNotes(first.note, second.note);
         first.category = category;
+        first.origin = "explicit";
+        first.confirmation = "confirmed";
         s.segments.remove(index + 1);
         commit(s, clock.wallMs(), clock.monoMs());
         return state;
@@ -202,6 +356,8 @@ public class TimerRepository {
                     : closedAnchorValid ? target.startMonoMs + (stop - target.startAtMs) : 0L;
             part.note = notes[i];
             part.source = target.source;
+            part.origin = "explicit";
+            part.confirmation = "confirmed";
             part.splitFromId = target.splitFromId.isEmpty() ? target.id : target.splitFromId;
             replacements.add(part);
         }
@@ -238,6 +394,7 @@ public class TimerRepository {
 
     /** 结束本次计时：补觉中的开放睡眠段也正常封口。 */
     public synchronized TimerState endSession() {
+        requireOrdinaryWrite();
         detectClockAnomaly();
         if (!TimerState.STATUS_RUNNING.equals(state.status)) return state;
         TimerState s = copy();
@@ -287,6 +444,7 @@ public class TimerRepository {
     }
 
     private TimerState copy() {
+        requireOrdinaryWrite();
         detectClockAnomaly();
         return TimerState.fromJson(state.toJson());
     }
@@ -335,6 +493,8 @@ public class TimerRepository {
         segment.startAtMs = wall;
         segment.startMonoMs = mono;
         segment.category = category;
+        segment.origin = "inferred";
+        segment.confirmation = "inferred";
         return segment;
     }
 
@@ -354,7 +514,14 @@ public class TimerRepository {
         s.renumberSegments();
         s.lastWallMs = now;
         s.lastMonoMs = mono;
-        store.put(KEY_STATE, s.toJson());
+        s.revision = state.revision + 1L;
+        if (s.completedOperationId.isEmpty()) s.completedOperationId = state.completedOperationId;
+        try {
+            store.put(KEY_STATE, s.toJson());
+        } catch (RuntimeException failure) {
+            if (!s.maintenanceOperationId.isEmpty() || !state.maintenanceOperationId.isEmpty()) writeUncertain = true;
+            throw failure;
+        }
         state = s;
     }
 

@@ -4,13 +4,26 @@ import {
   type CategoryDefinition,
 } from '../modules/classification/index';
 import { parseDataText, type AppData } from './recordCodec';
-import type { Cycle } from '../modules/time-tracking/index';
+import {
+  DAY_MS,
+  type Cycle,
+  type Segment,
+  type UnconfirmedInterval,
+} from '../modules/time-tracking/index';
+import type { LiveState } from './ports';
+import { applyLiveState } from './records';
 import { dayFileName } from './exportFormat';
 
 export interface RestoreBackup {
   cycles: Cycle[];
   categories: CategoryDefinition[];
   partial?: true;
+  capturedAtMs?: number;
+  complete?: boolean;
+  timerState?: LiveState;
+  schemaVersion?: number;
+  unknownIntervals?: AppData['unknownIntervals'];
+  dayResolutions?: AppData['dayResolutions'];
 }
 export type RestoreMode = 'overwrite' | 'merge';
 export type CategoryResolutions = Record<string, 'local' | 'backup'>;
@@ -33,10 +46,64 @@ export function readRestoreBackup(
     typeof raw === 'object' && raw !== null && ('exportRange' in raw || 'exportScope' in raw);
   const legacySingleCycle =
     parsed.cycles.length === 1 && filename === dayFileName(parsed.cycles[0].id, 'json');
+  const metadata = raw as {
+    schemaVersion?: number;
+    exportedAtMs?: number;
+    capturedAtMs?: number;
+    exportScope?: string;
+    exportRange?: unknown;
+    timerState?: LiveState;
+  };
+  const modern = metadata.schemaVersion === 4;
+  const full = modern && metadata.exportScope === 'full';
+  const capture = full ? metadata.capturedAtMs : metadata.exportedAtMs;
+  const capturedAtMs = Number.isSafeInteger(capture) && capture! > 0 ? capture : undefined;
+  if (
+    modern &&
+    metadata.exportScope &&
+    !['full', 'history', 'cycle', 'range'].includes(metadata.exportScope)
+  )
+    throw new Error('未知备份用途');
+  if (full) {
+    const state = metadata.timerState;
+    if (
+      !capturedAtMs ||
+      metadata.exportRange !== undefined ||
+      !state ||
+      !['idle', 'running', 'ended'].includes(state.status) ||
+      !Array.isArray(state.segments) ||
+      (state.status === 'idle' &&
+        (state.cycleId !== '' || state.segments.length !== 0 || state.sessionId !== '')) ||
+      (state.status !== 'idle' &&
+        !parsed.cycles.some(
+          (c) =>
+            c.id === state.cycleId &&
+            c.closedAtMs === null &&
+            c.wakeAtMs === state.wakeAtMs &&
+            c.sleepAtMs === state.sleepAtMs &&
+            c.targetAtMs === state.targetAtMs &&
+            c.session?.id === state.sessionId &&
+            c.session.status === state.status &&
+            c.session.startedAtMs === state.sessionStartedAtMs &&
+            (c.lifecycle ?? 'active') === (state.lifecycle ?? 'active') &&
+            JSON.stringify(c.unknownIntervals ?? []) ===
+              JSON.stringify(state.unknownIntervals ?? []) &&
+            JSON.stringify(c.reviewBoundary ?? null) ===
+              JSON.stringify(state.reviewBoundary ?? null) &&
+            JSON.stringify(c.session?.segments) === JSON.stringify(state.segments),
+        ))
+    )
+      throw new Error('完整备份缺少一致的计时快照');
+  }
   return {
     cycles: parsed.cycles,
     categories: parsed.settings.categories,
-    ...(hasScope || legacySingleCycle ? { partial: true } : {}),
+    schemaVersion: metadata.schemaVersion,
+    ...(capturedAtMs ? { capturedAtMs } : {}),
+    ...(full ? { complete: true, timerState: metadata.timerState } : {}),
+    ...(parsed.unknownIntervals ? { unknownIntervals: parsed.unknownIntervals } : {}),
+    ...(parsed.dayResolutions ? { dayResolutions: parsed.dayResolutions } : {}),
+    ...(!full && (hasScope || legacySingleCycle) ? { partial: true } : {}),
   };
 }
 
@@ -89,7 +156,38 @@ export function buildRestoredData(
     ).map((c) => [c.id, c]),
   );
   for (const cycle of backup.cycles) {
-    if (cycle.id !== protectedCycleId) map.set(cycle.id, cycle);
+    if (cycle.id === protectedCycleId) continue;
+    // Imported open history has no local runtime authority. Retain the original
+    // boundary/notes and limit projections to observed backup time.
+    if (
+      cycle.closedAtMs === null &&
+      backup.capturedAtMs &&
+      !backup.partial &&
+      (backup.complete || (backup.schemaVersion ?? 0) < 4)
+    ) {
+      const limit = Math.min(
+        ...(cycle.unknownIntervals ?? []).filter((u) => u.endAtMs === null).map((u) => u.startAtMs),
+        Math.max(
+          cycle.wakeAtMs,
+          ...(cycle.session?.segments ?? []).map((s) => s.endAtMs || s.startAtMs),
+          Math.min(backup.capturedAtMs, cycle.reviewBoundary?.limitAtMs ?? cycle.wakeAtMs + DAY_MS),
+        ),
+      );
+      map.set(cycle.id, {
+        ...cycle,
+        lifecycle: 'needs-review',
+        unknownIntervals: [
+          ...(cycle.unknownIntervals ?? []).filter((u) => u.endAtMs !== null),
+          {
+            id: `${cycle.id}:not-resumed`,
+            cycleId: cycle.id,
+            startAtMs: limit,
+            endAtMs: null,
+            reason: 'migration-gap',
+          },
+        ],
+      });
+    } else map.set(cycle.id, cycle);
   }
   const cycles = [...map.values()].sort((a, b) => b.wakeAtMs - a.wakeAtMs);
   return {
@@ -102,5 +200,238 @@ export function buildRestoredData(
       ),
     },
     cycles,
+    ...(backup.unknownIntervals
+      ? {
+          unknownIntervals:
+            mode === 'overwrite'
+              ? backup.unknownIntervals
+              : [
+                  ...new Map(
+                    [...(current.unknownIntervals ?? []), ...backup.unknownIntervals].map((u) => [
+                      u.id,
+                      u,
+                    ]),
+                  ).values(),
+                ],
+        }
+      : {}),
+    ...(backup.dayResolutions
+      ? {
+          dayResolutions:
+            mode === 'overwrite'
+              ? backup.dayResolutions
+              : [
+                  ...new Map(
+                    [...(current.dayResolutions ?? []), ...backup.dayResolutions].map((d) => [
+                      d.dateKey,
+                      d,
+                    ]),
+                  ).values(),
+                ],
+        }
+      : {}),
+  };
+}
+
+export interface RestoreIntent {
+  historyMode: RestoreMode;
+  currentMode: 'keep-local' | 'no-resume' | 'resume-backup';
+}
+export interface ResumeChoice {
+  cycleId: string;
+  confirmGapAwake: boolean;
+}
+export interface RestorePlan {
+  before: AppData;
+  candidate: AppData;
+  expectedRevision?: number;
+  nativeCandidate?: LiveState;
+  quickConfirmation: boolean;
+  asOfMs: number;
+}
+
+export function previewRestore(
+  current: AppData,
+  live: LiveState | null,
+  backup: RestoreBackup,
+  intent: RestoreIntent,
+  resolutions: CategoryResolutions,
+  asOfMs: number,
+  choice?: ResumeChoice,
+): RestorePlan {
+  const active = live && live.status !== 'idle' ? live.cycleId : undefined;
+  if (backup.partial && intent.currentMode !== 'keep-local')
+    throw new Error('局部文件不可接续或替换本机周期');
+  const before = current;
+  const freshest = live && active ? applyLiveState(current, live, asOfMs) : current;
+  const candidate = buildRestoredData(freshest, backup, intent.historyMode, resolutions, active);
+  const plan: RestorePlan = {
+    before,
+    candidate,
+    expectedRevision: live?.revision,
+    quickConfirmation: false,
+    asOfMs,
+  };
+  if (intent.currentMode === 'keep-local') return plan;
+  if (!live || live.revision === undefined) throw new Error('无法读取原生计时版本');
+  if (active && intent.currentMode === 'no-resume') {
+    const local = freshest.cycles.find((c) => c.id === active)!;
+    // Retain local factual history as a non-running candidate, without asserting sleep.
+    const boundary = Math.max(
+      local.wakeAtMs,
+      ...local.session!.segments.map((s) => s.endAtMs || s.startAtMs),
+    );
+    const retained: Cycle = {
+      ...local,
+      lifecycle: 'needs-review',
+      unknownIntervals: [
+        ...(local.unknownIntervals ?? []),
+        {
+          id: `${local.id}:not-resumed`,
+          cycleId: local.id,
+          startAtMs: boundary,
+          endAtMs: null,
+          reason: 'migration-gap',
+        },
+      ],
+    };
+    return {
+      ...plan,
+      candidate: {
+        ...candidate,
+        cycles: candidate.cycles.map((c) => (c.id === active ? retained : c)),
+      },
+      nativeCandidate: {
+        ...live,
+        cycleId: '',
+        sleepAtMs: 0,
+        wakeAtMs: 0,
+        targetAtMs: 0,
+        status: 'idle',
+        sessionId: '',
+        sessionStartedAtMs: 0,
+        segments: [],
+        unknownIntervals: [],
+        reviewBoundary: undefined,
+        lifecycle: 'active',
+      },
+    };
+  }
+  if (active) throw new Error('本机还有未结束周期，请先处理本机周期再替换');
+  if (intent.currentMode === 'no-resume') return plan;
+  if (!choice) throw new Error('请选择并确认备份周期');
+  const source = backup.cycles.find((c) => c.id === choice.cycleId && c.closedAtMs === null);
+  if (!source?.session || (backup.complete && backup.timerState?.cycleId !== source.id))
+    throw new Error('备份没有可接续的周期');
+  const matching = current.cycles.find((c) => c.id === source.id);
+  if (
+    matching &&
+    !(
+      matching.lifecycle === 'needs-review' &&
+      matching.unknownIntervals?.some((u) => u.id === `${source.id}:not-resumed`) &&
+      JSON.stringify(matching.session) === JSON.stringify(source.session)
+    )
+  )
+    throw new Error('本机有同 ID 周期，不能拼接不同设备记录');
+  const captured = backup.capturedAtMs;
+  const lastFact = Math.max(
+    source.wakeAtMs,
+    ...source.session.segments.map((s) => s.endAtMs || s.startAtMs),
+  );
+  if (captured !== undefined && (captured > asOfMs || captured < lastFact))
+    throw new Error('备份时钟异常，请核对时间');
+  const knownUntil = captured ?? lastFact;
+  const limit = source.reviewBoundary?.limitAtMs ?? source.wakeAtMs + DAY_MS;
+  const gap = asOfMs - knownUntil;
+  const quick = Boolean(
+    backup.complete &&
+    backup.timerState?.status === 'running' &&
+    !backup.timerState.clockAnomaly &&
+    backup.timerState.lifecycle !== 'needs-review' &&
+    asOfMs < limit &&
+    gap >= 0 &&
+    gap <= 300_000 &&
+    !source.session.segments.some((s) => s.endAtMs === 0 && s.category === 'sleep'),
+  );
+  if (choice.confirmGapAwake && !quick)
+    throw new Error('此空档须保留待确认或完整补录，不能快捷确认');
+  if (asOfMs >= limit) throw new Error('备份周期已超出安全边界，请先补录作息再接续');
+  const unknown: UnconfirmedInterval[] = [...(source.unknownIntervals ?? [])]
+    .map((u) => ({ ...u, endAtMs: u.endAtMs ?? knownUntil }))
+    .filter((u) => u.endAtMs > u.startAtMs);
+  const boundary = Math.max(
+    lastFact,
+    Math.min(
+      knownUntil,
+      limit,
+      ...(source.unknownIntervals ?? []).filter((u) => u.endAtMs === null).map((u) => u.startAtMs),
+    ),
+  );
+  const segments: Segment[] = source.session.segments
+    .map((s) => (s.endAtMs ? { ...s } : { ...s, endAtMs: Math.max(s.startAtMs, boundary) }))
+    .filter((s) => s.endAtMs > s.startAtMs);
+  const migrationStart = Math.max(boundary, ...unknown.map((u) => u.endAtMs ?? boundary));
+  if (migrationStart < asOfMs && !choice.confirmGapAwake)
+    unknown.push({
+      id: `${source.id}:migration:${migrationStart}`,
+      cycleId: source.id,
+      startAtMs: migrationStart,
+      endAtMs: asOfMs,
+      reason: 'migration-gap',
+    });
+  if (choice.confirmGapAwake && boundary < asOfMs)
+    segments.push({
+      id: `${source.id}:confirmed:${boundary}`,
+      seq: segments.length + 1,
+      startAtMs: boundary,
+      endAtMs: asOfMs,
+      note: '',
+      category: 'unclassified',
+      source: 'app',
+      origin: 'explicit',
+      confirmation: 'confirmed',
+    });
+  segments.push({
+    id: `${source.id}:resume:${asOfMs}`,
+    seq: segments.length + 1,
+    startAtMs: asOfMs,
+    endAtMs: 0,
+    source: 'app',
+    category: 'unclassified',
+    note: '',
+    origin: 'inferred',
+    confirmation: 'inferred',
+  });
+  segments.forEach((s, index) => {
+    s.seq = index + 1;
+  });
+  const nativeCandidate: LiveState = {
+    cycleId: source.id,
+    sleepAtMs: source.sleepAtMs,
+    wakeAtMs: source.wakeAtMs,
+    targetAtMs: source.targetAtMs,
+    status: 'running',
+    sessionId: source.session.id,
+    sessionStartedAtMs: asOfMs,
+    notificationsEnabled: live.notificationsEnabled,
+    clockAnomaly: false,
+    segments,
+    lifecycle: 'active',
+    unknownIntervals: unknown,
+    reviewBoundary: {
+      limitAtMs: limit,
+      confirmations: [
+        ...(source.reviewBoundary?.confirmations ?? []),
+        ...(choice.confirmGapAwake && boundary < asOfMs
+          ? [{ startAtMs: boundary, endAtMs: asOfMs, resumeAtMs: asOfMs }]
+          : []),
+      ],
+    },
+  };
+  return {
+    ...plan,
+    quickConfirmation: quick,
+    nativeCandidate,
+    candidate: applyLiveState(candidate, { ...nativeCandidate, revision: live.revision }, asOfMs),
   };
 }

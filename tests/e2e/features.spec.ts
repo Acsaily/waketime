@@ -199,7 +199,7 @@ for (const viewport of [
       await page.getByRole('button', { name: '全量备份 JSON' }).click();
       const download = await pendingDownload;
       expect(download.suggestedFilename()).toBe('waketime-backup-2026-11-12.json');
-      await expect(page.getByText('已生成全量备份，选择保存位置或发给文件传输助手')).toBeVisible();
+      await expect(page.getByText('已生成历史资料，仅可合并，不可接续设备计时')).toBeVisible();
       const backup = golden();
       backup.settings.categories.find((c) => c.id === 'work')!.name = '合成备份类';
       await page.locator('input[type=file]').setInputFiles({

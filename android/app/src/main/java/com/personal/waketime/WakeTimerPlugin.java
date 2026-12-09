@@ -38,7 +38,7 @@ public class WakeTimerPlugin extends Plugin {
     private void resolveState(PluginCall call, StateOperation operation) {
         try {
             TimerState state = operation.run();
-            if (state.notificationsEnabled && TimerState.STATUS_RUNNING.equals(state.status)) {
+            if (state.notificationsEnabled && (TimerState.STATUS_RUNNING.equals(state.status) || "needs-review".equals(state.lifecycle) || !state.maintenanceOperationId.isEmpty())) {
                 TimerService.start(getContext());
             } else {
                 TimerService.stop(getContext());
@@ -68,8 +68,51 @@ public class WakeTimerPlugin extends Plugin {
             Long sleepAt = call.getLong("sleepAtMs");
             Long wakeAt = call.getLong("wakeAtMs");
             if (sleepAt == null || wakeAt == null) throw new IllegalArgumentException("缺少睡眠起止时间");
-            return repo().startCycle(requiredString(call, "cycleId", false), sleepAt, wakeAt);
+            return repo().startCycle(requiredString(call, "cycleId", false), sleepAt, wakeAt, integerField(call, "expectedRevision"));
         });
+    }
+
+    private static Long integerField(PluginCall call, String key) {
+        Object raw = call.getData().opt(key);
+        if (!(raw instanceof Number)) return null;
+        double n = ((Number) raw).doubleValue();
+        if (!Double.isFinite(n) || n != Math.rint(n) || Math.abs(n) > 9_007_199_254_740_991d) return null;
+        return ((Number) raw).longValue();
+    }
+
+    @PluginMethod
+    public void confirmAwake(PluginCall call) {
+        resolveState(call, () -> {
+            Long start = call.getLong("startAtMs"), end = call.getLong("endAtMs"), revision = integerField(call, "expectedRevision");
+            if (start == null || end == null || revision == null) throw new IllegalArgumentException("缺少确认区间");
+            return repo().confirmAwake(start, end, revision);
+        });
+    }
+
+    @PluginMethod
+    public void captureBackupState(PluginCall call) {
+        try {
+            TimerRepository.Capture capture = repo().captureBackupState();
+            JSObject result = new JSObject();
+            result.put("state", stateToJs(capture.state));
+            result.put("capturedAtMs", capture.capturedAtMs);
+            call.resolve(result);
+        } catch (Exception e) { call.reject(e.getMessage(), e); }
+    }
+
+    @PluginMethod
+    public void replaceStateIfUnchanged(PluginCall call) {
+        resolveState(call, () -> {
+            Long revision = integerField(call, "expectedRevision");
+            JSObject candidate = call.getObject("candidate");
+            if (revision == null || candidate == null) throw new IllegalArgumentException("缺少恢复方案");
+            return repo().replaceStateIfUnchanged(revision, candidate.toString(), requiredString(call, "operationId", false));
+        });
+    }
+
+    @PluginMethod
+    public void finishMaintenance(PluginCall call) {
+        resolveState(call, () -> repo().finishMaintenance(requiredString(call, "operationId", false)));
     }
 
     @PluginMethod
@@ -204,6 +247,10 @@ public class WakeTimerPlugin extends Plugin {
     @PluginMethod
     public void getDeviceInfo(PluginCall call) {
         JSObject result = new JSObject();
+        result.put("packageName", getContext().getPackageName());
+        try {
+            result.put("versionName", getContext().getPackageManager().getPackageInfo(getContext().getPackageName(), 0).versionName);
+        } catch (android.content.pm.PackageManager.NameNotFoundException ignored) { }
         result.put("sdkInt", Build.VERSION.SDK_INT);
         result.put("androidRelease", Build.VERSION.RELEASE);
         result.put("model", Build.MODEL);
@@ -224,6 +271,18 @@ public class WakeTimerPlugin extends Plugin {
     private JSObject stateToJs(TimerState state) {
         JSObject o = new JSObject();
         o.put("cycleId", state.cycleId);
+        o.put("lifecycle", state.lifecycle);
+        o.put("revision", state.revision);
+        o.put("maintenanceOperationId", state.maintenanceOperationId);
+        o.put("completedOperationId", state.completedOperationId);
+        o.put("unknownIntervals", state.unknownIntervals);
+        if (!state.cycleId.isEmpty()) {
+            JSObject boundary = new JSObject();
+            boundary.put("limitAtMs", state.limitAtMs > 0L ? state.limitAtMs : state.wakeAtMs + 86_400_000L);
+            if (state.blockedAtMs > 0L) boundary.put("blockedAtMs", state.blockedAtMs);
+            boundary.put("confirmations", state.confirmations);
+            o.put("reviewBoundary", boundary);
+        }
         o.put("sleepAtMs", state.sleepAtMs);
         o.put("wakeAtMs", state.wakeAtMs);
         o.put("targetAtMs", state.targetAtMs);
@@ -242,6 +301,8 @@ public class WakeTimerPlugin extends Plugin {
             so.put("note", segment.note);
             so.put("category", TimerState.categoryOrDefault(segment.category));
             so.put("source", segment.source);
+            so.put("origin", segment.origin);
+            so.put("confirmation", segment.confirmation);
             if (!segment.splitFromId.isEmpty()) so.put("splitFromId", segment.splitFromId);
             segments.put(so);
         }

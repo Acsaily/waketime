@@ -4,6 +4,7 @@ import { SleepDialog, type SleepFormValue } from './SleepDialog';
 import { SegmentEditor } from '../../shared/ui/SegmentEditor';
 import { TodayCategorySummary } from './TodayCategorySummary';
 import { Timeline } from '../../shared/ui/Timeline';
+import { ReconstructionDialog } from '../../shared/ui/ReconstructionDialog';
 import type { Segment } from '../../modules/time-tracking/index';
 import {
   deriveTimerDisplay,
@@ -21,6 +22,7 @@ import { wakeDateOf } from '../../modules/analytics/index';
 export function Today({ api }: { api: AppApi }) {
   const { live, data, now, error, screenshotUrl } = api;
   const [sleepOpen, setSleepOpen] = useState(false);
+  const [backfillOpen, setBackfillOpen] = useState(false);
   const [editor, setEditor] = useState<{
     cycleId: string;
     segment: Segment;
@@ -37,7 +39,8 @@ export function Today({ api }: { api: AppApi }) {
   const active = live !== null && live.status !== 'idle' && live.cycleId !== '';
   const cycle = active ? data.cycles.find((c) => c.id === live?.cycleId) : undefined;
   const segments: Segment[] = active ? live!.segments : [];
-  const running = live?.status === 'running';
+  const needsReview = live?.lifecycle === 'needs-review' || Boolean(live?.maintenanceOperationId);
+  const running = live?.status === 'running' && !needsReview;
   const openSegment = segments.find((s) => s.endAtMs === 0);
   const napping = running && !!openSegment && categoryOf(openSegment) === 'sleep';
   const timer = active && live ? deriveTimerDisplay(live.wakeAtMs, live.targetAtMs, now) : null;
@@ -51,6 +54,8 @@ export function Today({ api }: { api: AppApi }) {
             sleepAtMs: live.sleepAtMs,
             wakeAtMs: live.wakeAtMs,
             targetAtMs: live.targetAtMs,
+            unknownIntervals: live.unknownIntervals ?? cycle.unknownIntervals,
+            reviewBoundary: live.reviewBoundary ?? cycle.reviewBoundary,
             session: {
               id: live.sessionId,
               status: running ? 'running' : 'ended',
@@ -141,6 +146,11 @@ export function Today({ api }: { api: AppApi }) {
         <div className="hero-card empty">
           <div className="hero-title">开启新的一天</div>
           <p className="hint">睡醒后点一下「我现在起床了」，再填昨晚睡了多久，开始记录这一周期。</p>
+          {data.cycles.some((c) => c.closedAtMs === null && c.lifecycle === 'needs-review') && (
+            <p role="status">
+              有未接续的历史周期。请在设置中选择备份并确认接续，历史记录不会自动开始计时。
+            </p>
+          )}
           <button className="btn primary block" onClick={() => setSleepOpen(true)}>
             录入昨晚的睡眠
           </button>
@@ -236,11 +246,46 @@ export function Today({ api }: { api: AppApi }) {
             </span>
           ) : null}
         </div>
+        {Boolean(totals?.unknownMs) && (
+          <p className="warn-text">待确认 {formatHuman(totals!.unknownMs)}，不计入清醒或睡眠。</p>
+        )}
         <div className="stopwatch-value" key={lapPulse}>
           {formatDuration(totals?.awakeMs ?? timer?.sinceWakeMs ?? 0)}
         </div>
         <div className="stopwatch-actions">
-          {running ? (
+          {needsReview ? (
+            <div>
+              <p role="status">
+                作息待确认 · 未知 {formatHuman(totals?.unknownMs ?? 0)}，普通计时已暂停。
+              </p>
+              <button
+                className="btn block"
+                disabled={busy || Boolean(live?.maintenanceOperationId)}
+                onClick={() => setBackfillOpen(true)}
+              >
+                补录睡眠并重建
+              </button>
+              {live?.reviewBoundary?.blockedAtMs &&
+              live.revision !== undefined &&
+              !live.maintenanceOperationId ? (
+                <button
+                  className="btn block"
+                  disabled={busy}
+                  onClick={() => {
+                    const start = live.reviewBoundary!.blockedAtMs!;
+                    if (
+                      window.confirm(
+                        `确认从 ${new Date(start).toLocaleString()} 至现在一直清醒？下一次检查将在 12 小时后。`,
+                      )
+                    )
+                      void perform('确认清醒', () => api.confirmAwake(start, now, live.revision!));
+                  }}
+                >
+                  确认持续清醒并继续
+                </button>
+              ) : null}
+            </div>
+          ) : running ? (
             napping ? (
               <button
                 className="btn primary block"
@@ -283,11 +328,13 @@ export function Today({ api }: { api: AppApi }) {
           </button>
         ) : null}
         <p className="tiny">
-          {napping
-            ? '醒来后点「结束补觉」，自动开始新的未分类清醒段。补觉期间不能计次。'
-            : running
-              ? '计次先结束当前段，再填写该段的分类与备注；补觉会单独记录，不计入清醒。'
-              : '计次已暂停，暂停空档仍计入实际清醒。要记录补觉，请先继续计时，再点「开始补觉」。'}
+          {needsReview
+            ? '超出安全记录边界后的时间不会计入清醒或睡眠。'
+            : napping
+              ? '醒来后点「结束补觉」，自动开始新的未分类清醒段。补觉期间不能计次。'
+              : running
+                ? '计次先结束当前段，再填写该段的分类与备注；补觉会单独记录，不计入清醒。'
+                : '计次已暂停，暂停空档仍计入实际清醒。要记录补觉，请先继续计时，再点「开始补觉」。'}
         </p>
         {busy ? (
           <p className="hint" role="status">
@@ -329,6 +376,9 @@ export function Today({ api }: { api: AppApi }) {
         />
       </div>
 
+      {backfillOpen && (
+        <ReconstructionDialog api={api} initialDate={now} onClose={() => setBackfillOpen(false)} />
+      )}
       {editor && editor.cycleId === live!.cycleId ? (
         <SegmentEditor
           key={`${editor.cycleId}:${editor.segment.id}`}

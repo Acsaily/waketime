@@ -126,6 +126,9 @@ function DayDetail({
                 实际清醒 <b>{formatHuman(totals.awakeMs)}</b>
               </span>
             </div>
+            {totals.unknownMs > 0 || cycle.lifecycle === 'needs-review' ? (
+              <p className="warn-text">待确认 {formatHuman(totals.unknownMs)} · 未计入清醒或睡眠</p>
+            ) : null}
             <CategoryChips cycle={cycle} categories={categories} nowMs={nowMs} />
             <Timeline
               categories={categories}

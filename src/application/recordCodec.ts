@@ -1,4 +1,11 @@
-import { DAY_MS, sanitizeCycle, type Cycle } from '../modules/time-tracking/index';
+import {
+  DAY_MS,
+  sanitizeCycle,
+  validUnknownIntervals,
+  type Cycle,
+  type DayResolution,
+  type UnconfirmedInterval,
+} from '../modules/time-tracking/index';
 import {
   completeCategories,
   defaultCategories,
@@ -7,8 +14,8 @@ import {
   type CategoryDefinition,
 } from '../modules/classification/index';
 
-// schema 3 增加分类颜色与两级父子关系；读取仍兼容 schema 1/2，未来版本拒绝而不覆盖。
-export const SCHEMA_VERSION = 3;
+// schema 4 adds explicit unknown attribution; schema 1–3 remain readable.
+export const SCHEMA_VERSION = 4;
 export const APP_VERSION = '0.9.0';
 
 export interface Settings {
@@ -25,6 +32,9 @@ export interface AppData {
   appVersion: string;
   settings: Settings;
   cycles: Cycle[];
+  /** Intervals not assigned to any cycle; cycle-owned intervals live on Cycle. */
+  unknownIntervals?: UnconfirmedInterval[];
+  dayResolutions?: DayResolution[];
 }
 
 export function defaultData(): AppData {
@@ -46,14 +56,24 @@ function normalize(raw: unknown, now: () => number): AppData {
   const d = defaultData();
   const parsed = raw as Partial<AppData>;
   const settings = parsed.settings;
-  const cycles = (validateCycles(parsed.cycles, now) ?? []).map(sanitizeCycle);
+  const cycles = (validateCycles(parsed.cycles, now) ?? []).map((cycle) => {
+    if (
+      cycle.closedAtMs !== null &&
+      cycle.closedAtMs - cycle.wakeAtMs > DAY_MS &&
+      !cycle.reviewBoundary
+    ) {
+      return { ...cycle, flags: [...new Set([...cycle.flags, 'legacy_long_cycle'])] };
+    }
+    return cycle;
+  });
   const categories = completeCategories(
     settings?.categories ? parseCategories(settings.categories)! : defaultCategories(),
     cycles.flatMap((c) => c.session?.segments ?? []),
   );
   return {
     ...d,
-    ...parsed,
+    ...(parsed.unknownIntervals ? { unknownIntervals: parsed.unknownIntervals } : {}),
+    ...(parsed.dayResolutions ? { dayResolutions: parsed.dayResolutions } : {}),
     schemaVersion: SCHEMA_VERSION,
     appVersion: APP_VERSION,
     settings: {
@@ -102,10 +122,26 @@ export function parseDataText(
   try {
     const raw = JSON.parse(text) as Partial<AppData>;
     if (!raw || typeof raw !== 'object') return null;
-    if (raw.schemaVersion !== 1 && raw.schemaVersion !== 2 && raw.schemaVersion !== SCHEMA_VERSION)
+    if (![1, 2, 3, SCHEMA_VERSION].includes(raw.schemaVersion!)) return null;
+    if (
+      raw.unknownIntervals !== undefined &&
+      (!validUnknownIntervals(raw.unknownIntervals) ||
+        raw.unknownIntervals.some((u) => u.cycleId !== null))
+    )
       return null;
     if (
-      (raw.schemaVersion === SCHEMA_VERSION || raw.settings?.categories !== undefined) &&
+      raw.dayResolutions !== undefined &&
+      (!Array.isArray(raw.dayResolutions) ||
+        raw.dayResolutions.some(
+          (r) =>
+            !r ||
+            !/^\d{4}-\d{2}-\d{2}$/.test(r.dateKey) ||
+            !['deferred', 'unknown'].includes(r.disposition),
+        ))
+    )
+      return null;
+    if (
+      ((raw.schemaVersion ?? 0) >= 3 || raw.settings?.categories !== undefined) &&
       !parseCategories(raw.settings?.categories)
     )
       return null;
@@ -162,6 +198,32 @@ export function validateCycles(input: unknown, now: () => number = Date.now): Cy
       (!Number.isFinite(c.closedAtMs) || c.closedAtMs < (c.wakeAtMs as number))
     )
       return null;
+    if (
+      c.unknownIntervals !== undefined &&
+      (!validUnknownIntervals(c.unknownIntervals) ||
+        c.unknownIntervals.some((u) => u.cycleId !== c.id))
+    )
+      return null;
+    if (c.lifecycle !== undefined && !['active', 'closed', 'needs-review'].includes(c.lifecycle))
+      return null;
+    if (
+      c.reviewBoundary !== undefined &&
+      (!c.reviewBoundary ||
+        !Number.isSafeInteger(c.reviewBoundary.limitAtMs) ||
+        (c.reviewBoundary.blockedAtMs !== undefined &&
+          !Number.isSafeInteger(c.reviewBoundary.blockedAtMs)) ||
+        !Array.isArray(c.reviewBoundary.confirmations) ||
+        c.reviewBoundary.confirmations.some(
+          (r) =>
+            !r ||
+            !Number.isSafeInteger(r.startAtMs) ||
+            !Number.isSafeInteger(r.endAtMs) ||
+            !Number.isSafeInteger(r.resumeAtMs) ||
+            r.endAtMs <= r.startAtMs ||
+            r.resumeAtMs < r.endAtMs,
+        ))
+    )
+      return null;
     if (c.session != null) {
       if (!Array.isArray(c.session.segments) || !['running', 'ended'].includes(c.session.status))
         return null;
@@ -174,6 +236,16 @@ export function validateCycles(input: unknown, now: () => number = Date.now): Cy
         )
           return null;
         if (s.category !== undefined && !isCategoryId(s.category)) return null;
+        if (
+          s.origin !== undefined &&
+          !['legacy', 'explicit', 'inferred', 'system-gap'].includes(s.origin)
+        )
+          return null;
+        if (
+          s.confirmation !== undefined &&
+          !['legacy', 'confirmed', 'inferred'].includes(s.confirmation)
+        )
+          return null;
         if (s.splitFromId !== undefined && (typeof s.splitFromId !== 'string' || !s.splitFromId))
           return null;
       }
@@ -181,6 +253,9 @@ export function validateCycles(input: unknown, now: () => number = Date.now): Cy
     out.push(
       sanitizeCycle({
         id: c.id,
+        ...(c.lifecycle ? { lifecycle: c.lifecycle } : {}),
+        ...(c.unknownIntervals ? { unknownIntervals: c.unknownIntervals } : {}),
+        ...(c.reviewBoundary ? { reviewBoundary: c.reviewBoundary } : {}),
         timeZone:
           typeof c.timeZone === 'string'
             ? c.timeZone

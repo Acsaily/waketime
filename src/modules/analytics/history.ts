@@ -251,7 +251,8 @@ export function summarizeDay(day: DayMetric, nowMs: number): CycleSummary {
   let mainSleepMs = 0,
     napMs = 0,
     totalSleepMs = 0,
-    awakeMs = 0;
+    awakeMs = 0,
+    unknownMs = 0;
   let workMs = 0,
     dailyMs = 0,
     unclassifiedMs = 0;
@@ -261,6 +262,7 @@ export function summarizeDay(day: DayMetric, nowMs: number): CycleSummary {
     napMs += totals.napMs;
     totalSleepMs += totals.totalSleepMs;
     awakeMs += totals.awakeMs;
+    unknownMs += totals.unknownMs;
     workMs += totals.workMs;
     dailyMs += totals.dailyMs;
     unclassifiedMs += totals.unclassifiedMs;
@@ -268,7 +270,17 @@ export function summarizeDay(day: DayMetric, nowMs: number): CycleSummary {
       categoryMs[key] = (categoryMs[key] ?? 0) + value;
     }
   }
-  return { mainSleepMs, napMs, totalSleepMs, awakeMs, workMs, dailyMs, unclassifiedMs, categoryMs };
+  return {
+    mainSleepMs,
+    napMs,
+    totalSleepMs,
+    awakeMs,
+    unknownMs,
+    workMs,
+    dailyMs,
+    unclassifiedMs,
+    categoryMs,
+  };
 }
 
 /* ---------- 显示格式 ---------- */

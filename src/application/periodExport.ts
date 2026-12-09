@@ -1,5 +1,6 @@
 import {
   addDateKey,
+  buildDailyRecords,
   dateKeyOfMs,
   msOfDateKey,
   startOfWeekMs,
@@ -82,9 +83,21 @@ export function buildPeriodExport(
   const note = '仅包含所选周期；趋势在所选范围内计算，未结束周期按导出统计时刻计算。';
   if (kind === 'json') {
     const payload = JSON.parse(buildBackupJson(selected, settings, now));
+    const dailyCoverage = buildDailyRecords(cycles, [], [], range, nowMs).map(
+      ({ cycles: wakeCycles, ...record }) => ({ ...record, cycleIds: wakeCycles.map((c) => c.id) }),
+    );
     return {
       filename,
-      text: JSON.stringify({ ...payload, exportRange: { ...range, by: 'wakeDate' } }, null, 2),
+      text: JSON.stringify(
+        {
+          ...payload,
+          exportScope: 'range',
+          exportRange: { ...range, by: 'wakeDate' },
+          dailyCoverage,
+        },
+        null,
+        2,
+      ),
     };
   }
   if (kind === 'txt')

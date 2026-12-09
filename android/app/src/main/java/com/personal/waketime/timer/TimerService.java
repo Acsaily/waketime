@@ -92,7 +92,7 @@ public class TimerService extends Service {
         String action = intent == null ? ACTION_REFRESH : intent.getAction();
 
         TimerState state = repo.getState();
-        if (!TimerState.STATUS_RUNNING.equals(state.status) || !state.notificationsEnabled) {
+        if ((!TimerState.STATUS_RUNNING.equals(state.status) && !"needs-review".equals(state.lifecycle) && state.maintenanceOperationId.isEmpty()) || !state.notificationsEnabled) {
             stopSelf();
             return START_NOT_STICKY;
         }
@@ -135,7 +135,7 @@ public class TimerService extends Service {
     /** 刷新通知；返回 false 表示已不在计时，服务应停止。 */
     private boolean pushNotification() {
         TimerState state = repo.getState();
-        if (!TimerState.STATUS_RUNNING.equals(state.status) || !state.notificationsEnabled) {
+        if ((!TimerState.STATUS_RUNNING.equals(state.status) && !"needs-review".equals(state.lifecycle) && state.maintenanceOperationId.isEmpty()) || !state.notificationsEnabled) {
             stopSelf();
             return false;
         }

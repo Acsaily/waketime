@@ -49,6 +49,7 @@ import {
 
 const expected: ReturnType<typeof summarizeCycle>[] = [
   {
+    unknownMs: 0,
     mainSleepMs: 8 * H,
     napMs: H,
     totalSleepMs: 9 * H,
@@ -59,6 +60,7 @@ const expected: ReturnType<typeof summarizeCycle>[] = [
     categoryMs: { work: 2 * H, 'cat-study': H, daily: H, unclassified: 3 * H },
   },
   {
+    unknownMs: 0,
     mainSleepMs: 3 * H,
     napMs: 0,
     totalSleepMs: 3 * H,
@@ -69,6 +71,7 @@ const expected: ReturnType<typeof summarizeCycle>[] = [
     categoryMs: { 'cat-old': 2 * H, unclassified: 0 },
   },
   {
+    unknownMs: 0,
     mainSleepMs: 8 * H,
     napMs: 0,
     totalSleepMs: 8 * H,
@@ -79,6 +82,7 @@ const expected: ReturnType<typeof summarizeCycle>[] = [
     categoryMs: { 'pre-sleep': H, unclassified: 0 },
   },
   {
+    unknownMs: 0,
     mainSleepMs: 8 * H,
     napMs: H,
     totalSleepMs: 9 * H,
@@ -121,6 +125,7 @@ describe('黄金查询（独立毫秒预期）', () => {
     expect(d.targetAtMs).toBe(T + 88 * H);
     expect(d.awakeBudgetMs).toBe(16 * H);
     expect(summarizeCycle({ ...d, session: null }, N)).toEqual({
+      unknownMs: 0,
       mainSleepMs: 8 * H,
       napMs: 0,
       totalSleepMs: 8 * H,
@@ -628,7 +633,7 @@ describe('迁移、恢复与导出黄金契约', () => {
     const cycles = data.cycles;
     const raw = JSON.parse(buildBackupJson(cycles, data.settings));
     expect(raw).toMatchObject({
-      schemaVersion: 3,
+      schemaVersion: 4,
       appVersion: '0.9.0',
       exportedAtMs: now,
       cycles,

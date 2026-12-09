@@ -1,0 +1,108 @@
+import { describe, expect, it } from 'vitest';
+import { defaultData, readRestoreBackup } from '../../src/application/index';
+import { cycle, segment, T, H } from '../fixtures';
+import * as restore from '../../src/application/restore';
+import type { LiveState } from '../../src/application/index';
+
+const idle: LiveState = {
+  cycleId: '',
+  sleepAtMs: 0,
+  wakeAtMs: 0,
+  targetAtMs: 0,
+  status: 'idle',
+  sessionId: '',
+  sessionStartedAtMs: 0,
+  notificationsEnabled: true,
+  clockAnomaly: false,
+  segments: [],
+  revision: 3,
+};
+const old = {
+  ...cycle([segment('fact', T, T + H), { ...segment('tail', T + H, 0), seq: 2 }]),
+  closedAtMs: null,
+};
+const backup = readRestoreBackup(
+  { ...defaultData(), schemaVersion: 3, exportedAtMs: T + 2 * H, cycles: [old] },
+  () => T + 4 * H,
+);
+
+describe('legacy explicit portable reconstruction', () => {
+  it('preserves known boundary and note, and leaves the entire migration gap unknown', () => {
+    const plan = restore.previewRestore(
+      defaultData(),
+      idle,
+      backup,
+      { historyMode: 'merge', currentMode: 'resume-backup' },
+      {},
+      T + 4 * H,
+      { cycleId: old.id, confirmGapAwake: false },
+    );
+    expect(plan.nativeCandidate?.cycleId).toBe(old.id);
+    expect(plan.nativeCandidate?.segments[0]).toMatchObject(old.session!.segments[0]);
+    expect(plan.nativeCandidate?.segments[1]).toMatchObject({ id: 'tail', endAtMs: T + 2 * H });
+    expect(plan.nativeCandidate?.unknownIntervals).toMatchObject([
+      { startAtMs: T + 2 * H, endAtMs: T + 4 * H, reason: 'migration-gap' },
+    ]);
+    expect(plan.nativeCandidate?.segments.at(-1)?.startAtMs).toBe(T + 4 * H);
+    expect(plan.quickConfirmation).toBe(false);
+  });
+  it.each([0, 300_000, 300_001])('full backup gap %i uses explicit short-gap threshold', (gap) => {
+    const capturedAtMs = T + 2 * H;
+    const running: LiveState = {
+      ...idle,
+      ...{
+        cycleId: old.id,
+        sleepAtMs: old.sleepAtMs,
+        wakeAtMs: old.wakeAtMs,
+        targetAtMs: old.targetAtMs,
+        status: 'running' as const,
+        sessionId: old.session!.id,
+        sessionStartedAtMs: old.session!.startedAtMs,
+        segments: old.session!.segments,
+      },
+    };
+    const full = readRestoreBackup(
+      { ...defaultData(), exportScope: 'full', capturedAtMs, cycles: [old], timerState: running },
+      () => capturedAtMs + gap,
+    );
+    expect(full.complete).toBe(true);
+    expect(full.partial).toBeUndefined();
+    const plan = restore.previewRestore(
+      defaultData(),
+      idle,
+      full,
+      { historyMode: 'merge', currentMode: 'resume-backup' },
+      {},
+      capturedAtMs + gap,
+      { cycleId: old.id, confirmGapAwake: false },
+    );
+    expect(plan.quickConfirmation).toBe(gap <= 300_000);
+    expect(
+      plan.nativeCandidate?.unknownIntervals?.reduce((sum, u) => sum + u.endAtMs! - u.startAtMs, 0),
+    ).toBe(gap);
+  });
+  it('rejects a claimed idle full backup that contains active timer facts', () => {
+    expect(() =>
+      readRestoreBackup({
+        ...defaultData(),
+        exportScope: 'full',
+        capturedAtMs: T + H,
+        timerState: { ...idle, cycleId: old.id, segments: old.session!.segments },
+        cycles: [old],
+      }),
+    ).toThrow('完整备份');
+  });
+  it('never permits a partial export to replace native state', () => {
+    expect(() =>
+      restore.previewRestore(
+        defaultData(),
+        idle,
+        { ...backup, partial: true },
+        { historyMode: 'merge', currentMode: 'resume-backup' },
+        {},
+        T + 4 * H,
+        { cycleId: old.id, confirmGapAwake: false },
+      ),
+    ).toThrow();
+  });
+});

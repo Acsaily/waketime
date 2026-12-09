@@ -8,7 +8,7 @@ export const H = 3_600_000;
 export const T = Date.parse('2026-11-09T07:00:00+08:00');
 export const N = T + 77 * H;
 export const schemas = [schema1, schema2, schema3];
-export const golden = (): AppData => structuredClone(schema3) as AppData;
+export const golden = (): AppData => ({ ...structuredClone(schema3), schemaVersion: 4 }) as AppData;
 
 // Independent constructor: deliberately no production factories or normalization.
 export function makeCycle(

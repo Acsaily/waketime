@@ -1,4 +1,21 @@
-export type { Cycle, Segment, SleepMetrics, TimerSession } from './domain/model';
+export type {
+  Cycle,
+  Segment,
+  SleepMetrics,
+  TimerSession,
+  UnconfirmedInterval,
+  ReviewBoundary,
+  DayResolution,
+} from './domain/model';
+export { planReconstruction } from './domain/reconstruction';
+export type { SleepBackfillInput } from './domain/reconstruction';
+export {
+  normalizeAttribution,
+  validUnknownIntervals,
+  unionWithin,
+  durationOf,
+  knownDuration,
+} from './domain/attribution';
 export type { CycleTimes, CycleDerived, SleepInputError, TimerDisplay } from './domain/time';
 export {
   DAY_MS,

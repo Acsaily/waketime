@@ -1,3 +1,5 @@
+export { buildDailyRecords, coverageOf } from './dailyRecords';
+export type { DailyRecord, DailyRecordStatus } from './dailyRecords';
 export type { DayMetric, WeekMetric, DriftPoint, WeekStats, MonthCell, MonthView } from './history';
 export {
   startOfLocalDayMs,

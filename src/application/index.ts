@@ -15,6 +15,7 @@ export type {
   FilePort,
   FeedbackPort,
   RecordStorePort,
+  RecoveryOperation,
   LiveState,
   DeviceInfo,
   TimerSegment,
@@ -37,7 +38,8 @@ export {
 } from './recordCodec';
 export type { AppData, Settings, LoadResult } from './recordCodec';
 export { applyLiveState, updateCycle, closeCycle } from './records';
-export { readRestoreBackup, categoryConflicts, buildRestoredData } from './restore';
+export { readRestoreBackup, categoryConflicts, buildRestoredData, previewRestore } from './restore';
+export type { RestoreIntent, RestorePlan, ResumeChoice } from './restore';
 export type { RestoreBackup, RestoreMode, CategoryResolutions, CategoryConflict } from './restore';
 export { buildBackupJson, buildDayTxt, dayFileName, categorySummaryText } from './exportFormat';
 export { buildPdfBlocks } from './pdfDoc';
