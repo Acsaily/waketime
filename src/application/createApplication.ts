@@ -409,7 +409,22 @@ export function createApplication({
         publish({ live, data: plan.candidate });
         safeToWrite = true;
       } catch (e) {
-        publish({ error: '恢复未完成，请重新打开 App：' + String(e) });
+        // A definitive pre-commit conflict leaves neither durable marker nor journal.
+        // Permit a new preview without requiring a restart only in that case.
+        try {
+          const pending = await store.loadRecovery?.();
+          const actual = await timer.getState();
+          if (pending === null && !actual.maintenanceOperationId) {
+            safeToWrite = true;
+            publish({ live: actual });
+          }
+        } catch {
+          /* uncertain state remains read-only */
+        }
+        publish({
+          error:
+            (safeToWrite ? '记录已变化，请重新预览：' : '恢复未完成，请重新打开 App：') + String(e),
+        });
         throw e;
       }
     });
