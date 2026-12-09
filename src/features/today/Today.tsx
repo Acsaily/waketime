@@ -23,6 +23,8 @@ export function Today({ api }: { api: AppApi }) {
   const { live, data, now, error, screenshotUrl } = api;
   const [sleepOpen, setSleepOpen] = useState(false);
   const [backfillOpen, setBackfillOpen] = useState(false);
+  const [confirmStart, setConfirmStart] = useState('');
+  const [confirmEnd, setConfirmEnd] = useState('');
   const [editor, setEditor] = useState<{
     cycleId: string;
     segment: Segment;
@@ -296,21 +298,44 @@ export function Today({ api }: { api: AppApi }) {
               {live?.reviewBoundary?.blockedAtMs &&
               live.revision !== undefined &&
               !live.maintenanceOperationId ? (
-                <button
-                  className="btn block"
-                  disabled={busy}
-                  onClick={() => {
-                    const start = live.reviewBoundary!.blockedAtMs!;
-                    if (
-                      window.confirm(
-                        `确认从 ${new Date(start).toLocaleString()} 至现在一直清醒？下一次检查将在 12 小时后。`,
+                <div>
+                  <label className="field">
+                    确认区间开始（留空按拦截边界）
+                    <input
+                      type="datetime-local"
+                      value={confirmStart}
+                      onChange={(e) => setConfirmStart(e.target.value)}
+                    />
+                  </label>
+                  <label className="field">
+                    确认区间结束（留空按现在）
+                    <input
+                      type="datetime-local"
+                      value={confirmEnd}
+                      onChange={(e) => setConfirmEnd(e.target.value)}
+                    />
+                  </label>
+                  <button
+                    className="btn block"
+                    disabled={busy}
+                    onClick={() => {
+                      const start = confirmStart
+                        ? new Date(confirmStart).getTime()
+                        : live.reviewBoundary!.blockedAtMs!;
+                      const end = confirmEnd ? new Date(confirmEnd).getTime() : now;
+                      if (
+                        window.confirm(
+                          `确认从 ${new Date(start).toLocaleString()} 至 ${new Date(end).toLocaleString()} 一直清醒？其余未知保留，下一次检查将在 12 小时后。`,
+                        )
                       )
-                    )
-                      void perform('确认清醒', () => api.confirmAwake(start, now, live.revision!));
-                  }}
-                >
-                  确认持续清醒并继续
-                </button>
+                        void perform('确认清醒', () =>
+                          api.confirmAwake(start, end, live.revision!),
+                        );
+                    }}
+                  >
+                    确认持续清醒并继续
+                  </button>
+                </div>
               ) : null}
             </div>
           ) : running ? (

@@ -159,6 +159,24 @@ describe('legacy explicit portable reconstruction', () => {
       expect(plan.before.cycles[0].session?.segments[0].note).toBe('local only');
     },
   );
+  it('requires explicit decision for other overlapping historic cycles and keeps the old checkpoint', () => {
+    const overlap = { ...cycle([segment('other-fact', T, T + H)], 'other'), closedAtMs: T + 2 * H };
+    const local = { ...defaultData(), cycles: [overlap] };
+    const intent = { historyMode: 'merge', currentMode: 'resume-backup' } as const;
+    expect(() =>
+      restore.previewRestore(local, idle, backup, intent, {}, T + 4 * H, {
+        cycleId: old.id,
+        confirmGapAwake: false,
+      }),
+    ).toThrow('其他周期');
+    const plan = restore.previewRestore(local, idle, backup, intent, {}, T + 4 * H, {
+      cycleId: old.id,
+      confirmGapAwake: false,
+      discardConflictingCycleIds: ['other'],
+    });
+    expect(plan.candidate.cycles.map((c) => c.id)).toEqual([old.id]);
+    expect(plan.checkpoint?.cycles).toEqual([overlap]);
+  });
   it('does not infer the tail when a legacy file has no capture time', () => {
     const incomplete = readRestoreBackup(
       { ...defaultData(), schemaVersion: 3, cycles: [old] },

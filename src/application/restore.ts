@@ -255,6 +255,8 @@ export interface ResumeChoice {
   localConflict?: 'backup';
   /** Explicitly confirmed end of recorded facts when capture time is unavailable. */
   knownThroughMs?: number;
+  /** Resolve additional overlapping historic cycles explicitly in favor of incoming data. */
+  discardConflictingCycleIds?: string[];
 }
 export interface RestorePlan {
   before: AppData;
@@ -366,10 +368,32 @@ export function previewRestore(
     (localActive.session?.segments ?? []).every((s) => (s.endAtMs || asOfMs) <= source.sleepAtMs)
       ? closeForNextSleep(localActive, source.sleepAtMs, asOfMs)
       : undefined;
+  // Conflicting historic records may be present only in the local checkpoint
+  // when overwrite is selected; require the same explicit decision either way.
+  const overlapPool = [
+    ...freshest.cycles,
+    ...candidate.cycles.filter((c) => !freshest.cycles.some((local) => local.id === c.id)),
+  ];
+  const otherConflicts = overlapPool.filter(
+    (c) =>
+      c.id !== source.id &&
+      c.id !== active &&
+      c.sleepAtMs < asOfMs &&
+      (c.closedAtMs ?? asOfMs) > source.sleepAtMs,
+  );
+  if (otherConflicts.some((c) => !choice.discardConflictingCycleIds?.includes(c.id)))
+    throw new Error(
+      `其他周期与备份时间相交，请先确认：${otherConflicts.map((c) => c.id).join('、')}`,
+    );
   const selectedHistory = {
     ...candidate,
     cycles: [
-      ...candidate.cycles.filter((c) => c.id !== source.id && c.id !== active),
+      ...candidate.cycles.filter(
+        (c) =>
+          c.id !== source.id &&
+          c.id !== active &&
+          !otherConflicts.some((other) => other.id === c.id),
+      ),
       ...(retainedLocal ? [retainedLocal] : []),
       source,
     ],

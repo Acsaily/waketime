@@ -23,6 +23,7 @@ export function Settings({ api }: { api: AppApi }) {
   const [resolutions, setResolutions] = useState<CategoryResolutions>({});
   const [resumeId, setResumeId] = useState('');
   const [knownThrough, setKnownThrough] = useState('');
+  const [discardConflicts, setDiscardConflicts] = useState<string[]>([]);
   const [resumePlan, setResumePlan] = useState<RestorePlan | null>(null);
   const [resumeHistoryMode, setResumeHistoryMode] = useState<'merge' | 'overwrite'>('merge');
   const conflicts = pendingRestore
@@ -67,6 +68,7 @@ export function Settings({ api }: { api: AppApi }) {
       setResumePlan(null);
       setResumeId('');
       setKnownThrough('');
+      setDiscardConflicts([]);
       const backup = await api.readRestoreFile(file);
       setResolutions({});
       setPendingRestore(backup);
@@ -105,6 +107,7 @@ export function Settings({ api }: { api: AppApi }) {
                 cycleId: resumeId,
                 confirmGapAwake: false,
                 ...(knownThrough ? { knownThroughMs: new Date(knownThrough).getTime() } : {}),
+                discardConflictingCycleIds: discardConflicts,
                 ...(localConflict ? { localConflict: 'backup' as const } : {}),
               },
         );
@@ -420,6 +423,8 @@ export function Settings({ api }: { api: AppApi }) {
                   disabled={busy}
                   onChange={(e) => {
                     setResumeId(e.target.value);
+                    setDiscardConflicts([]);
+                    setKnownThrough('');
                     setResumePlan(null);
                   }}
                 >
@@ -452,6 +457,49 @@ export function Settings({ api }: { api: AppApi }) {
                       />
                     </label>
                   )}
+                {resumeId &&
+                  resumeId !== ':none' &&
+                  (() => {
+                    const chosen = pendingRestore.cycles.find((c) => c.id === resumeId);
+                    if (!chosen) return null;
+                    const pool = [
+                      ...data.cycles,
+                      ...pendingRestore.cycles.filter(
+                        (c) => !data.cycles.some((local) => local.id === c.id),
+                      ),
+                    ];
+                    return pool
+                      .filter(
+                        (c) =>
+                          c.id !== resumeId &&
+                          c.id !== api.live?.cycleId &&
+                          c.sleepAtMs < api.now &&
+                          (c.closedAtMs ?? api.now) > chosen.sleepAtMs,
+                      )
+                      .map((c) => (
+                        <label className="field" key={c.id}>
+                          <span>
+                            相交周期 {c.id} · {new Date(c.sleepAtMs).toLocaleString()} ·{' '}
+                            {c.session?.segments.length ?? 0} 段
+                          </span>
+                          <span>
+                            <input
+                              type="checkbox"
+                              checked={discardConflicts.includes(c.id)}
+                              onChange={(e) => {
+                                setDiscardConflicts(
+                                  e.target.checked
+                                    ? [...discardConflicts, c.id]
+                                    : discardConflicts.filter((id) => id !== c.id),
+                                );
+                                setResumePlan(null);
+                              }}
+                            />{' '}
+                            选择备份事实，原本机事实保留在检查点
+                          </span>
+                        </label>
+                      ));
+                  })()}
                 {resumeId && (
                   <p className="hint">
                     备份与本机之间未记录的时间保留为待确认，不会计入清醒或睡眠。
@@ -509,6 +557,7 @@ export function Settings({ api }: { api: AppApi }) {
                           {
                             cycleId: resumeId,
                             confirmGapAwake: true,
+                            discardConflictingCycleIds: discardConflicts,
                             ...(api.live?.cycleId ||
                             api.data.cycles.some(
                               (c) => c.id === resumeId && c.lifecycle !== 'needs-review',
