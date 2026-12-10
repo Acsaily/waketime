@@ -6,6 +6,7 @@ import {
   type DayResolution,
   type UnconfirmedInterval,
 } from '../time-tracking/index';
+import { analysisDateKey } from './analysisTime';
 
 export interface AttributionContext {
   unknownIntervals?: readonly UnconfirmedInterval[];
@@ -29,7 +30,23 @@ export function unresolvedWakeDay(
   dateKey: string,
   asOfMs: number,
   context: AttributionContext,
+  timeZone?: string,
 ): boolean {
+  if (timeZone !== undefined) {
+    // Compare the inclusive civil-day span of each half-open interval. This
+    // avoids assuming every local calendar day is 24 hours (DST transitions).
+    return (
+      (context.dayResolutions ?? []).some((r) => r.dateKey === dateKey) ||
+      (context.unknownIntervals ?? []).some((u) => {
+        const end = Math.min(u.endAtMs ?? asOfMs, asOfMs);
+        return (
+          u.startAtMs < end &&
+          analysisDateKey(u.startAtMs, timeZone) <= dateKey &&
+          analysisDateKey(end - 1, timeZone) >= dateKey
+        );
+      })
+    );
+  }
   const start = new Date(cycle.wakeAtMs);
   start.setHours(0, 0, 0, 0);
   const end = new Date(start);

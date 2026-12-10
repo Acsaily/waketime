@@ -16,6 +16,7 @@ export type {
   FeedbackPort,
   RecordStorePort,
   RecoveryOperation,
+  RecoveryReviewPort,
   LiveState,
   DeviceInfo,
   TimerSegment,
@@ -51,3 +52,11 @@ export { buildBackupJson, buildDayTxt, dayFileName, categorySummaryText } from '
 export { buildPdfBlocks } from './pdfDoc';
 export { periodRange, previewPeriod } from './periodExport';
 export type { DateRange, PeriodPreset, PeriodExportKind } from './periodExport';
+export {
+  canonicalJson,
+  cycleContent,
+  projectMirror,
+  validateMirror,
+  serializeMirror,
+} from './syncProjection';
+export type { Mirror } from './syncProjection';

@@ -10,12 +10,14 @@ import androidx.core.view.WindowInsetsControllerCompat;
 
 import com.getcapacitor.BridgeActivity;
 import com.personal.waketime.export.PdfExportPlugin;
+import com.personal.waketime.sync.MirrorSyncPlugin;
 
 public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(WakeTimerPlugin.class);
         registerPlugin(PdfExportPlugin.class);
+        if (BuildConfig.NETWORK_VARIANT) registerPlugin(MirrorSyncPlugin.class);
         super.onCreate(savedInstanceState);
         applySystemBarAppearance();
     }

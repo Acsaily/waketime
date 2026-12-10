@@ -168,20 +168,37 @@ export function buildDayTxt(
   return lines.join('\n');
 }
 
+/** Network history uses the most recently recorded wake day's timezone for all
+ * analysis. An empty mirror or invalid timezone has a deterministic UTC fallback. */
+export function networkAnalysisTimeZone(cycles: readonly Cycle[]): string {
+  const latest = [...cycles].sort(
+    (a, b) => b.wakeAtMs - a.wakeAtMs || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+  )[0];
+  const zone = latest?.timeZone;
+  if (!zone) return 'UTC';
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: zone });
+    return zone;
+  } catch {
+    return 'UTC';
+  }
+}
+
 export function buildBackupJson(
   cycles: Cycle[],
   settings: Settings = defaultData().settings,
   now: () => number = Date.now,
   exportScope?: 'cycle' | 'history' | 'range',
   context: AttributionContext = {},
+  analysisTimeZone?: string,
 ): string {
   const categories = completeCategories(
     settings.categories,
     cycles.flatMap((c) => c.session?.segments ?? []),
   );
   const nowMs = now();
-  const trend = buildTrend(cycles, nowMs, context);
-  const summary = summarizeTrend(trend);
+  const trend = buildTrend(cycles, nowMs, context, analysisTimeZone);
+  const summary = summarizeTrend(trend, analysisTimeZone);
   return JSON.stringify(
     {
       schemaVersion: SCHEMA_VERSION,

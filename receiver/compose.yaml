@@ -1,0 +1,19 @@
+services:
+  receiver:
+    build:
+      context: ..
+      dockerfile: receiver/Dockerfile
+    restart: unless-stopped
+    ports:
+      - '${WAKETIME_BIND_ADDRESS:-127.0.0.1}:${WAKETIME_PUBLISHED_PORT:-8443}:8443'
+    environment:
+      WAKETIME_ORIGIN: '${WAKETIME_ORIGIN:?Configure HTTPS origin}'
+      WAKETIME_ADMIN_PASSWORD: '${WAKETIME_ADMIN_PASSWORD:?Configure admin password}'
+      WAKETIME_TLS_CERT: /tls/server.pem
+      WAKETIME_TLS_KEY: /tls/server-key.pem
+      WAKETIME_PAIR_CA: '${WAKETIME_PAIR_CA:-}'
+    volumes:
+      - mirror-data:/data
+      - '${WAKETIME_TLS_DIRECTORY:?Configure TLS directory}:/tls:ro'
+volumes:
+  mirror-data:

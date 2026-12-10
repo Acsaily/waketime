@@ -54,6 +54,7 @@ function fakeApi() {
     error: null,
     loadFailed: false,
     recoveredFrom: null,
+    recoveryReviewRequired: false,
     isNativePlatform: true,
     refreshLive: vi.fn(async () => active),
     startCycle: noop(),
@@ -112,6 +113,8 @@ function fakeApi() {
     readRestoreFile: vi.fn(async () => ({ cycles: [], categories: [] })),
     screenshotUrl: vi.fn(async () => null),
     feedback: vi.fn(),
+    confirmRecoveredData: vi.fn(),
+    readSyncSnapshot: vi.fn(),
   } satisfies AppApi;
   return { api, active, next };
 }

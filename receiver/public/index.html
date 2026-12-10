@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>清醒时光 · 个人接收端</title>
+    <link rel="stylesheet" href="/styles.css" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <header class="masthead">
+      <div class="inner masthead-inner">
+        <div>
+          <p class="eyebrow">清醒时光 / 个人接收端</p>
+          <h1>同步管理</h1>
+        </div>
+        <button id="logout" class="secondary" hidden>退出登录</button>
+      </div>
+    </header>
+    <main class="inner">
+      <p id="status" class="notice" role="status" aria-live="polite" hidden></p>
+      <p id="error" class="notice error" role="alert" hidden></p>
+      <section id="login" class="panel login" aria-labelledby="login-title" hidden>
+        <h2 id="login-title">管理端登录</h2>
+        <p class="muted">使用接收端配置的管理密码登录。手机配对码不能用于管理端登录。</p>
+        <form id="login-form">
+          <label for="password">管理密码</label>
+          <input id="password" type="password" autocomplete="current-password" required />
+          <button type="submit">登录</button>
+        </form>
+      </section>
+      <div id="management" hidden>
+        <p class="intro">
+          手机是记录的来源。这里可以查看和下载已同步的业务记录、管理配对与历史副本。
+        </p>
+        <div class="workspace">
+          <aside class="panel datasets" aria-labelledby="datasets-title">
+            <div class="section-heading">
+              <h2 id="datasets-title">数据集</h2>
+              <button id="refresh" class="secondary">刷新</button>
+            </div>
+            <nav id="dataset-list" aria-label="选择数据集"></nav>
+            <form id="create-form" class="create-form">
+              <label for="dataset-name">新数据集名称</label>
+              <input id="dataset-name" type="text" required />
+              <button type="submit">创建数据集</button>
+            </form>
+          </aside>
+          <div id="detail" class="detail" aria-label="所选数据集"></div>
+        </div>
+      </div>
+      <noscript><p>管理页面需要启用 JavaScript。</p></noscript>
+    </main>
+  </body>
+</html>

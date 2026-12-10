@@ -1,10 +1,14 @@
 apply plugin: 'com.android.application'
 
 // 自有签名：debug / release 都指向同一把 key，保证版本可以互相覆盖升级、数据不丢
-def signingFile = System.getenv('WAKETIME_OFFLINE_SIGNING_FILE')
-def keystorePropertiesFile = signingFile ? rootProject.file(signingFile) : rootProject.file("keystore.properties")
+def networkVariant = System.getenv('WAKETIME_NETWORK') == '1'
+def previewVariant = System.getenv('WAKETIME_CYCLE_PREVIEW') == '1'
+def signingFile = System.getenv(networkVariant ? 'WAKETIME_NETWORK_SIGNING_FILE' : 'WAKETIME_OFFLINE_SIGNING_FILE')
+def keystorePropertiesFile = previewVariant || (networkVariant && !signingFile) ? null :
+    (signingFile ? rootProject.file(signingFile) : rootProject.file("keystore.properties"))
 def keystoreProperties = new Properties()
-if (keystorePropertiesFile.exists()) {
+def hasSigning = keystorePropertiesFile != null && keystorePropertiesFile.exists()
+if (hasSigning) {
     keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
 }
 
@@ -12,9 +16,11 @@ android {
     namespace = "com.personal.waketime"
     compileSdk = rootProject.ext.compileSdkVersion
     defaultConfig {
-        applicationId "com.personal.waketime.offline"
+        applicationId(networkVariant ? 'com.personal.waketime.network' : 'com.personal.waketime.offline')
         // Preview can be installed beside the published offline package with a test key.
-        if (System.getenv('WAKETIME_CYCLE_PREVIEW') == '1') applicationIdSuffix '.cyclepreview'
+        if (previewVariant) applicationIdSuffix(networkVariant ? '.syncpreview' : '.cyclepreview')
+        buildConfigField 'boolean', 'NETWORK_VARIANT', networkVariant.toString()
+        manifestPlaceholders = [waketimeAppLabel: networkVariant ? '清醒时光联网版' : '清醒时光单机版']
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 15
@@ -26,9 +32,16 @@ android {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    buildFeatures { buildConfig true }
+    // Build-type overlays have priority over main and library manifests.
+    def permissionManifest = networkVariant ? 'src/networkVariant/AndroidManifest.xml' : 'src/offlineVariant/AndroidManifest.xml'
+    sourceSets {
+        debug.manifest.srcFile permissionManifest
+        release.manifest.srcFile permissionManifest
+    }
     signingConfigs {
         release {
-            if (keystorePropertiesFile.exists()) {
+            if (hasSigning) {
                 storeFile file(keystoreProperties['storeFile'])
                 storePassword keystoreProperties['storePassword']
                 keyAlias keystoreProperties['keyAlias']
@@ -38,14 +51,14 @@ android {
     }
     buildTypes {
         debug {
-            if (keystorePropertiesFile.exists()) {
+            if (hasSigning) {
                 signingConfig signingConfigs.release
             }
         }
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
-            if (keystorePropertiesFile.exists()) {
+            if (hasSigning) {
                 signingConfig signingConfigs.release
             }
         }

@@ -1,0 +1,17 @@
+**
+!package.json
+!receiver/
+!receiver/package.json
+!receiver/package-lock.json
+!receiver/server.ts
+!receiver/repository.ts
+!receiver/main.ts
+!receiver/public/
+!receiver/public/index.html
+!receiver/public/styles.css
+!receiver/public/app.js
+!src/
+!src/application/
+!src/application/**
+!src/modules/
+!src/modules/**
