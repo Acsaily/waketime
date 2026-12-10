@@ -17,6 +17,15 @@ export const application = createApplication({
   files: filePort,
   feedback: feedbackPort,
   clock,
+  ...(import.meta.env.VITE_NETWORK_VARIANT && timerPort.isNativePlatform
+    ? {
+        recoveryReview: {
+          load: async () => (await import('../sync/native')).nativeRecoveryReview.load(),
+          mark: async () => (await import('../sync/native')).nativeRecoveryReview.mark(),
+          clear: async () => (await import('../sync/native')).nativeRecoveryReview.clear(),
+        },
+      }
+    : {}),
 });
 
 export function subscribeForeground(listener: () => void): () => void {

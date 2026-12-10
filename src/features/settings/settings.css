@@ -34,3 +34,13 @@
 .period-export-buttons .btn {
   padding-inline: 6px;
 }
+
+.sync-address {
+  overflow-wrap: anywhere;
+}
+
+[aria-label='联网同步'] textarea {
+  width: 100%;
+  min-width: 0;
+  resize: vertical;
+}

@@ -4,7 +4,7 @@
 
 ## 项目目的
 
-自用的安卓 App：记录每天睡眠起止与清醒时间（倒计时 / 秒表 / 计次备注），按天存档，可导出 TXT / PDF / JSON 给电脑上的 AI 做作息分析。侧载安装、不联网、无账号。
+自用的安卓 App：记录每天睡眠起止与清醒时间（倒计时 / 秒表 / 计次备注），按天存档，可导出 TXT / PDF / JSON 给电脑上的 AI 做作息分析。侧载安装；默认离线版不联网、无账号。事项17的独立联网变体仅向本人授权的自有接收端加密上传业务镜像。
 
 ## 权威来源（先读这些，不要重复造）
 
@@ -33,22 +33,23 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
 . .\scripts\env.ps1          # JAVA_HOME=.toolchain/jdk21、ANDROID_HOME、GRADLE_USER_HOME、npm 缓存
 
 npm.cmd ci                   # 依赖（postinstall 给 vite 打沙箱补丁）
-npm.cmd run build            # tsc --noEmit + vite build -> dist
+npm.cmd run build            # tsc --noEmit + vite build -> dist/web
 
 node scripts/verify.mjs check    # 日常快速门：typecheck + 观察模式 lint/arch + 单测
 node scripts/verify.mjs strict   # 严格本地验收：strict lint/arch + format + 属性 + 差分 + E2E + 原生 JUnit
 node scripts/verify.mjs list     # 查看 area 与检查映射
 
 npx.cmd cap sync android
-.\android\gradlew.bat :app:testDebugUnitTest      # 原生 JUnit
-.\android\gradlew.bat :app:assembleDebug          # 或 :app:assembleRelease
+.\android\gradlew.bat -p android :app:testDebugUnitTest      # 原生 JUnit
+.\android\gradlew.bat -p android :app:assembleDebug          # 或 :app:assembleRelease
 ```
 
 - JDK 必须是 `.toolchain/jdk21`，**不要用系统 JDK 25**；AGP 8.13.0 / Gradle 8.14.3 / compile+targetSdk 36 / minSdk 24。
 - 差分基线是隔离的 `8307835` 树：`node scripts/verify.mjs baseline --check`；缺失时按 `docs/architecture/verification.md` 用 `git archive` + `npm ci` 重建。不要用候选 re-export 冒充基线。
 - 属性失败用 `node scripts/verify.mjs property --seed <n> --path <path>` 重放；生产备份只用 `node scripts/verify.mjs private --backup <仓库外绝对路径> --now <ms> --tz <zone>`，不复制/打印内容。
 - 真机：`adb devices`；USB 打不开设备句柄时用无线调试（`adb pair <ip:port> <code>` → `adb connect <ip:port>`），端口每次可能变。MuMu 只在明确授权的测试实例、显式 `--serial` 和 `--execute` 下操作。
-- 交付物命名：根目录 `waketime-<version>-release.apk`；debug/release 同一把自有签名 key，覆盖安装不丢数据。正式签名缺失时不得把 debug APK 当作 release 交付。
+- APK 交付：全部 debug、release、预览及历史包统一归档到项目根目录下的 `dist/apks/`，保留版本文件名（正式版 `waketime-<version>-release.apk`），同名冲突保留双方，不覆盖旧包。Gradle `android/app/build/outputs/apk/` 是中间产物；Vite 与 Capacitor 只使用 `dist/web/`，避免清理归档或把 APK 打入自身。APK 与签名材料均不进 Git。详见 [README 构建说明](README.md#构建)；[用户决定及回滚（2026-12-10）](docs/outcomes/2026-12-10-network-sync.md)。
+- debug/release 同一把自有签名 key，覆盖安装不丢数据。正式签名缺失时不得把 debug APK 当作 release 交付。
 - `check` 通过不等于验收；`strict` 也不等于 APK/设备 E2E 完成。完整验收证据清单见 `docs/architecture/verification.md`。
 
 ## 工程结构与验证（2026-11-26 已确认）

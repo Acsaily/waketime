@@ -1,5 +1,8 @@
 import { useState } from 'react';
 import { useApp } from './useApp';
+import { useNetworkSync } from './useNetworkSync';
+import { application } from './runtime';
+import { RecoveryReviewBanner } from './RecoveryReviewBanner';
 import { Today } from '../features/today/Today';
 import { History } from '../features/history/History';
 import { Stats } from '../features/statistics/Stats';
@@ -22,6 +25,7 @@ export default function App() {
   const [nextWake, setNextWake] = useState(Date.now());
   const [recoveryDismissed, setRecoveryDismissed] = useState(false);
   const api = useApp();
+  const sync = useNetworkSync(application);
 
   const activeCycle = api.live !== null && api.live.status !== 'idle' && api.live.cycleId !== '';
   const lastCycle = api.data.cycles[0];
@@ -62,7 +66,14 @@ export default function App() {
       </header>
 
       <main className="app-main">
-        {api.recoveredFrom && !recoveryDismissed ? (
+        {import.meta.env.VITE_NETWORK_VARIANT && api.recoveryReviewRequired ? (
+          <RecoveryReviewBanner
+            recoveredFrom={api.recoveredFrom ?? '此前恢复的本地记录'}
+            cycleCount={api.data.cycles.length}
+            onViewHistory={() => setTab('history')}
+            onConfirm={api.confirmRecoveredData}
+          />
+        ) : api.recoveredFrom && !recoveryDismissed ? (
           <div className="recovery-banner">
             <b>
               已从 {api.recoveredFrom} 恢复 {api.data.cycles.length} 天记录
@@ -85,7 +96,7 @@ export default function App() {
         ) : tab === 'stats' ? (
           <Stats api={api} />
         ) : (
-          <Settings api={api} />
+          <Settings api={api} sync={sync} />
         )}
       </main>
 

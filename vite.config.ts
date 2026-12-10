@@ -4,9 +4,12 @@ import react from '@vitejs/plugin-react';
 // 目标手机 WebView 153（Chromium 153），构建目标可放心用现代语法
 export default defineConfig({
   plugins: [react()],
+  define: {
+    'import.meta.env.VITE_NETWORK_VARIANT': JSON.stringify(process.env.WAKETIME_NETWORK === '1'),
+  },
   build: {
     target: 'chrome120',
-    outDir: 'dist',
+    outDir: 'dist/web',
   },
   server: {
     // 工具链和 Gradle 缓存都在工作区内，不能让开发服务器每写一个临时文件就整页刷新。

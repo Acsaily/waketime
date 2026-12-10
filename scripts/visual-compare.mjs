@@ -13,7 +13,7 @@
  * Fixed inputs, so a rerun compares the same thing:
  *   baseline   .superpowers/sdd/2026-11-26-engineering-refactor/baseline-8307835/dist
  *              (built from commit 8307835 in the isolated baseline tree)
- *   candidate  ./dist (this working tree; rebuilt unless --no-build)
+ *   candidate  ./dist/web (this working tree; rebuilt unless --no-build)
  *   fixture    tests/fixtures/schema-3.json (synthetic; no personal data)
  *   clock      2026-11-12T12:00:00+08:00, timezone Asia/Shanghai
  *   viewports  375x812 and 360x800, DPR 1, reduced motion
@@ -46,7 +46,7 @@ const baselineDist = path.join(
   root,
   '.superpowers/sdd/2026-11-26-engineering-refactor/baseline-8307835/dist',
 );
-const candidateDist = path.join(root, 'dist');
+const candidateDist = path.join(root, 'dist/web');
 const evidenceDir = path.join(root, '.superpowers/sdd/2026-11-26-engineering-refactor/task-5-ui');
 const fixturePath = path.join(root, 'tests/fixtures/schema-3.json');
 const CLOCK = Date.parse('2026-11-12T12:00:00+08:00');

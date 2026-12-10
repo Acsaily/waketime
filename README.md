@@ -40,6 +40,14 @@
 
 单机版包名 `com.personal.waketime.offline`。HTML/JS 随 APK 安装，安装包不申请互联网权限。旧公开版用户先在旧 App 导出全量 JSON，再安装单机版并在「设置 → 数据」导入。核对记录后再处理旧 App。手机计时正在进行时，建议先结束当前周期后再迁移。
 
+### 独立联网预览（待验收）
+
+联网版将业务记录经 HTTPS 单向同步到本人运行的[接收端](receiver/README.md)，不依赖中心云、VPN 或账户。接收端提供设备配对、记录与历史 JSON 下载；手机仍是唯一业务写入权威。联网版和单机版可以并存，迁移仍通过现有全量备份与活动周期恢复；不共享 Android 沙箱。接收端 JSON 是业务历史资料，不包含设备计时接续状态。
+
+- 联网预览：`com.personal.waketime.network.syncpreview`，有 INTERNET 权限。
+- 离线预览：`com.personal.waketime.offline.cyclepreview`，无 INTERNET 权限。
+- 两预览使用测试签名，不覆盖已发布离线包。默认构建仍是单机版；联网正式身份保留为 `com.personal.waketime.network`，待独立验收。
+
 ## 目录
 
 ```text
@@ -74,18 +82,26 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
 . .\scripts\env.ps1            # 设置 JAVA_HOME / ANDROID_HOME / GRADLE_USER_HOME / npm 缓存
 
 npm.cmd ci                     # 依赖（postinstall 会给 vite 打沙箱补丁）
-npm.cmd run build              # tsc + vite build -> dist
+npm.cmd run build              # tsc + vite build -> dist/web
 npx.cmd cap sync android
 
-cd android
-..\..\.toolchain\gradle-8.14.3\bin\gradle.bat :app:assembleDebug
+.\android\gradlew.bat -p android :app:assembleDebug
 # 或正式版：:app:assembleRelease
 ```
 
-APK 输出：
+构建独立测试包时，在同一 shell 中设置构建开关，先完整构建 Web、同步 Capacitor 再 assemble；每包归档后才切换另一变体：
 
-- debug：`android/app/build/outputs/apk/debug/app-debug.apk`
-- release：`android/app/build/outputs/apk/release/app-release.apk`
+```powershell
+$env:WAKETIME_CYCLE_PREVIEW = '1'
+$env:WAKETIME_NETWORK = '1'       # 联网预览；'0' 为离线预览
+npm.cmd run build
+npx.cmd cap sync android
+.\android\gradlew.bat -p android :app:assembleDebug
+```
+
+Gradle APK 中间产物：`android/app/build/outputs/apk/debug/app-debug.apk` 或 `android/app/build/outputs/apk/release/app-release.apk`。
+
+交付时归档到 `dist/apks/`，同名文件不得覆盖，正式版命名 `waketime-<version>-release.apk`。Vite 只清理 `dist/web/`，Capacitor 也只复制该目录，历史 APK 不进入 Web assets。`dist/` 全部不进 Git。
 
 安装：手机开 USB 调试 → `adb install -r <apk>`（或直接把 APK 传到手机点安装）。
 

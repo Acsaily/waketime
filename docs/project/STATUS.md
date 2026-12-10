@@ -1,11 +1,13 @@
 ---
-updated: 2026-12-09
-status: feat/cycle-recovery 本地纵向实现与旧备份 MuMu 接续检查点；基于 cc2c15e；完整验收未通过，待审 PR 授权已恢复
+updated: 2026-12-10
+status: 事项17独立联网预览叠加 PR5；本地交付验证及待审，设备与公网验收仍待授权
 ---
 
 # Current status
 
 ## Stage
+
+2026-12-10 事项17：在 `feat/cycle-recovery` 候选 `b64da90` 上独立叠加联网版。Q1–Q18 需求、接口及实现完成；本地真实 HTTPS 接收端、手机同步协调器及管理浏览器可闭环（合成记录、断网/响应丢失、重放和历史 JSON）。独立评审发现的持久一致性、恢复核对门、原生提交状态、统计时区及结构校验已修复。离线/联网测试 APK 分开归档 `dist/apks/`，无真实设备或公网部署；待 PR5 验收、独立设备授权和公网验证，不合并/发布。完整证据、缺口见 [联网版验收记录](../outcomes/2026-12-10-network-sync.md)；[规格](../superpowers/specs/2026-12-10-network-sync-design.md)、[运行说明](../../receiver/README.md)。
 
 2026-12-09 事项11实施检查点：分支已快进 `cc2c15e`（离线发布 versionCode 14）；schema4、原生24h拦截、CAS 与维护门禁、恢复预览、补录、备份及日期视图已建立纵向链路。授权 MuMu 实例2 中旧 schema3 合成备份经默认历史恢复、人工同ID接续、真实计次及冷重启验证；独立审查仍有合同缺口，通知栏焦点未知停止，GitHub执行环境登录已经恢复，不能宣称完整验收或发布。见 [实现检查点和剩余合同](../outcomes/2026-12-09-cycle-recovery-implementation.md)。下方设计阶段内容保留其历史状态。
 

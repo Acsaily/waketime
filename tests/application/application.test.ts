@@ -54,11 +54,13 @@ function fixture({
   initial = defaultData(),
   active = live(),
   recordStore,
+  recoveryReview,
 }: {
   native?: boolean;
   initial?: AppData;
   active?: LiveState;
   recordStore?: RecordStorePort;
+  recoveryReview?: ApplicationDeps['recoveryReview'];
 } = {}) {
   let persisted = clone(initial);
   let state = clone(active);
@@ -79,10 +81,11 @@ function fixture({
   let screenshotFault: Error | undefined;
   const store: RecordStorePort = {
     async load() {
+      const firstLoad = !calls.includes('load');
       calls.push('load');
       await loadGate;
       if (loadFault) throw loadFault;
-      return { data: clone(persisted), recoveredFrom: 'data.prev.json' };
+      return { data: clone(persisted), recoveredFrom: firstLoad ? 'data.prev.json' : null };
     },
     async save(data) {
       calls.push('save');
@@ -198,6 +201,7 @@ function fixture({
     },
   };
   const deps: ApplicationDeps = {
+    recoveryReview,
     store: recordStore ?? store,
     timer,
     clock: {
@@ -318,6 +322,150 @@ function records(app: ReturnType<typeof createApplication>, id = base) {
 }
 
 describe('application coordination without React', () => {
+  it('retains the recovery upload gate after a normalized save and restart until explicitly confirmed', async () => {
+    let marker = false;
+    let persisted = defaultData();
+    let fallback = true;
+    const recoveryReview = {
+      async load() {
+        return marker;
+      },
+      async mark() {
+        marker = true;
+      },
+      async clear() {
+        marker = false;
+      },
+    };
+    const recordStore = {
+      async load() {
+        return { data: clone(persisted), recoveredFrom: fallback ? 'data.prev.json' : null };
+      },
+      async save(data: AppData) {
+        expect(marker).toBe(true);
+        fallback = false;
+        persisted = clone(data);
+      },
+    };
+    const first = fixture({ native: false, recordStore, recoveryReview });
+    await first.app.initialize();
+    expect(marker).toBe(true);
+    const second = fixture({ native: false, recordStore, recoveryReview });
+    await second.app.initialize();
+    expect(second.app.getSnapshot().recoveryReviewRequired).toBe(true);
+    await expect(second.app.readSyncSnapshot()).rejects.toThrow();
+    await second.app.confirmRecoveredData();
+    expect(marker).toBe(false);
+    expect((await second.app.readSyncSnapshot()).cycles).toEqual([]);
+  });
+  it('does not rewrite a fallback primary when its network recovery review cannot be persisted', async () => {
+    let fallback = false;
+    let persisted = defaultData();
+    let saves = 0;
+    const f = fixture({
+      recordStore: {
+        async load() {
+          return { data: clone(persisted), recoveredFrom: fallback ? 'data.prev.json' : null };
+        },
+        async save(data) {
+          saves++;
+          persisted = clone(data);
+        },
+      },
+      recoveryReview: {
+        async load() {
+          return false;
+        },
+        async mark() {
+          throw new Error('marker failed');
+        },
+        async clear() {},
+      },
+    });
+    await f.app.initialize();
+    const before = saves;
+    fallback = true;
+    await expect(f.app.readSyncSnapshot()).rejects.toThrow('marker failed');
+    await f.app.refreshLive();
+    expect(saves).toBe(before);
+    await expect(f.app.confirmRecoveredData()).rejects.toThrow();
+  });
+  it('requires confirmation after fallback recovery before producing a sync snapshot', async () => {
+    const f = fixture();
+    await f.app.initialize();
+    await expect(f.app.readSyncSnapshot()).rejects.toThrow();
+    f.app.confirmRecoveredData();
+    expect((await f.app.readSyncSnapshot()).cycles).toHaveLength(1);
+  });
+  it('captures persisted notification facts before returning an isolated sync snapshot', async () => {
+    const f = fixture();
+    await f.app.initialize();
+    f.app.confirmRecoveredData();
+    f.notificationLap();
+    const mirror = await f.app.readSyncSnapshot();
+    expect(mirror.cycles[0].session!.segments[0]).toMatchObject({
+      note: 'notification note',
+      endAtMs: now,
+    });
+    expect(f.persisted().cycles[0].session!.segments).toEqual(mirror.cycles[0].session!.segments);
+    mirror.cycles[0].session!.segments[0].note = 'not persisted';
+    expect(records(f.app).session!.segments[0].note).toBe('notification note');
+  });
+  it('does not overwrite unsaved sleep metrics after native start succeeds but history save fails', async () => {
+    const f = fixture();
+    await f.app.initialize();
+    f.app.confirmRecoveredData();
+    f.setTime(T + 26 * H);
+    f.saveFaults.push(fail);
+    await expect(
+      f.app.startCycle({
+        wakeAtMs: T + 26 * H,
+        sleepDurationMs: 8 * H,
+        score: 93,
+        note: 'preserve me',
+      }),
+    ).rejects.toThrow('disk failed');
+    const nextId = f.nativeState().cycleId;
+    expect(records(f.app, nextId).sleepMetrics.note).toBe('preserve me');
+    await expect(f.app.readSyncSnapshot()).rejects.toThrow();
+    expect(records(f.app, nextId).sleepMetrics).toMatchObject({ score: 93, note: 'preserve me' });
+  });
+  it('does not use the read-only backup projection to persist native facts', async () => {
+    const f = fixture();
+    await f.app.initialize();
+    f.app.confirmRecoveredData();
+    f.failRead();
+    await expect(f.app.readSyncSnapshot()).rejects.toThrow('native read failed');
+    expect(f.persisted().cycles[0].session!.segments).toHaveLength(1);
+  });
+  it('does not treat an unexpected empty durable read as a record deletion', async () => {
+    let persisted = defaultData();
+    const f = fixture({
+      recordStore: {
+        async load() {
+          return { data: clone(persisted), recoveredFrom: null };
+        },
+        async save(data) {
+          persisted = clone(data);
+        },
+      },
+    });
+    await f.app.initialize();
+    expect(f.app.getSnapshot().data.cycles).toHaveLength(1);
+    persisted = defaultData();
+    await expect(f.app.readSyncSnapshot()).rejects.toThrow();
+  });
+  it('does not produce a sync snapshot when initialization or snapshot persistence fails', async () => {
+    const f = fixture();
+    await expect(f.app.readSyncSnapshot()).rejects.toThrow();
+    await f.app.initialize();
+    f.app.confirmRecoveredData();
+    f.notificationLap();
+    f.saveFaults.push(fail);
+    await expect(f.app.readSyncSnapshot()).rejects.toThrow('disk failed');
+    expect(f.persisted().cycles[0].session!.segments).toHaveLength(1);
+    expect((await f.app.readSyncSnapshot()).cycles[0].session!.segments).toHaveLength(2);
+  });
   it('previews backfill into idle native state with a matching open unknown boundary', async () => {
     const f = fixture({
       active: {

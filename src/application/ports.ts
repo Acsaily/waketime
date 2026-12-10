@@ -153,7 +153,13 @@ export interface FeedbackPrefs {
 export interface FeedbackPort {
   play(prefs: FeedbackPrefs, kind: FeedbackKind): void;
 }
+export interface RecoveryReviewPort {
+  load(): Promise<boolean>;
+  mark(): Promise<void>;
+  clear(): Promise<void>;
+}
 export interface ApplicationDeps {
+  recoveryReview?: RecoveryReviewPort;
   store: RecordStorePort;
   timer: TimerPort;
   device: DevicePort;

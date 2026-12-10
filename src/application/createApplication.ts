@@ -47,6 +47,7 @@ import type {
 import { buildBackupJson, buildDayTxt, dayFileName } from './exportFormat';
 import { buildPdfBlocks } from './pdfDoc';
 import { buildPeriodExport, type DateRange, type PeriodExportKind } from './periodExport';
+import { canonicalJson, projectMirror, cycleContent, validateMirror } from './syncProjection';
 
 export interface NewSleepInput {
   wakeAtMs: number;
@@ -79,6 +80,7 @@ export interface AppSnapshot {
   error: string | null;
   loadFailed: boolean;
   recoveredFrom: string | null;
+  recoveryReviewRequired: boolean;
 }
 export type ExportKind = 'txt' | 'json' | 'pdf' | 'backup' | 'history';
 
@@ -90,6 +92,7 @@ export function createApplication({
   files,
   device,
   feedback: feedbackPort,
+  recoveryReview,
 }: ApplicationDeps) {
   const isNativePlatform = timer.isNativePlatform;
   let snapshot: AppSnapshot = {
@@ -99,6 +102,7 @@ export function createApplication({
     error: null,
     loadFailed: false,
     recoveredFrom: null,
+    recoveryReviewRequired: false,
   };
   const listeners = new Set<() => void>();
   const getSnapshot = () => snapshot;
@@ -168,7 +172,14 @@ export function createApplication({
         await recoverPendingOperation(store, timer);
         const result = await store.load();
         writeData(result.data);
-        if (result.recoveredFrom) publish({ recoveredFrom: result.recoveredFrom });
+        const alreadyRequired = recoveryReview ? await recoveryReview.load() : false;
+        if (result.recoveredFrom) {
+          publish({ recoveredFrom: result.recoveredFrom, recoveryReviewRequired: true });
+          // Persist this gate before the fallback is saved as the new primary.
+          if (recoveryReview) await recoveryReview.mark();
+        } else if (alreadyRequired) {
+          publish({ recoveryReviewRequired: true });
+        }
         await store.save(result.data);
         safeToWrite = true;
       } catch (e) {
@@ -678,6 +689,55 @@ export function createApplication({
     if (!isNativePlatform) throw new Error('系统设置只能在手机上打开');
     await device.openAppSettings();
   };
+  const confirmRecoveredData = () =>
+    queueEdit(async () => {
+      requireReadyAndWritable();
+      if (recoveryReview) await recoveryReview.clear();
+      publish({ recoveredFrom: null, recoveryReviewRequired: false });
+    });
+  const readSyncSnapshot = () =>
+    queueEdit(async () => {
+      requireReadyAndWritable();
+      if (snapshot.recoveryReviewRequired) throw new Error('请先确认已恢复的本地记录');
+      // Some legacy operations publish before writing. Read durable history here, not
+      // the UI snapshot, so a failed save cannot silently become an upload.
+      const stored = await store.load();
+      if (stored.recoveredFrom) {
+        publish({ recoveredFrom: stored.recoveredFrom, recoveryReviewRequired: true });
+        if (recoveryReview) {
+          try {
+            await recoveryReview.mark();
+          } catch (e) {
+            // A foreground refresh must not replace the fallback primary before
+            // its review marker is durable. Restart retries the original read.
+            safeToWrite = false;
+            throw e;
+          }
+        }
+        throw new Error('本地记录读取不完整，已暂停同步');
+      }
+      const businessContent = (data: AppData) =>
+        canonicalJson({ ...projectMirror(data), cycles: data.cycles.map(cycleContent) });
+      // Refuse any unresolved write discrepancy; in particular do not reconstruct
+      // a newly started cycle from native fields alone and drop its sleep metrics.
+      if (businessContent(snapshot.data) !== businessContent(stored.data)) {
+        throw new Error('本地显示和持久记录尚未一致，请先重新保存或刷新记录');
+      }
+      let data = stored.data;
+      if (isNativePlatform) {
+        // getState commits any due review/clock transition under the native lock.
+        // captureBackupState is a read-only projected candidate, not persistent state.
+        const state = await timer.getState();
+        if (state.maintenanceOperationId) throw new Error('恢复维护中，已暂停同步');
+        const next = applyLiveState(data, state, state.effectiveAtMs ?? clock.now());
+        if (businessContent(data) !== businessContent(next)) {
+          await store.save(next);
+          writeData(next);
+          data = next;
+        }
+      }
+      return validateMirror(projectMirror(data));
+    });
   const exportRecords = async (
     kind: ExportKind,
     cycleId?: string,
@@ -845,6 +905,8 @@ export function createApplication({
     requestNotificationPermission,
     openNotificationSettings,
     openAppSettings,
+    readSyncSnapshot,
+    confirmRecoveredData,
     exportRecords,
     exportPeriod,
     readRestoreFile,

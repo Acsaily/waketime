@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { version } from '../../../package.json';
 import type { AppApi, DeviceInfo } from '../../application/index';
 import { ExportPanel } from './Export';
+import { SyncPanel } from './SyncPanel';
+import type { SyncCoordinator } from '../../sync/index';
 import {
   categoryConflicts,
   migrationConflictFacts,
@@ -139,7 +141,7 @@ function MigrationFactEditor({
   );
 }
 
-export function Settings({ api }: { api: AppApi }) {
+export function Settings({ api, sync }: { api: AppApi; sync?: SyncCoordinator | null }) {
   const { data, updateSettings } = api;
   const [device, setDevice] = useState<DeviceInfo | null>(null);
   const [newWord, setNewWord] = useState('');
@@ -353,6 +355,9 @@ export function Settings({ api }: { api: AppApi }) {
 
   return (
     <div className="page" aria-busy={busy}>
+      {import.meta.env.VITE_NETWORK_VARIANT && sync && (
+        <SyncPanel sync={sync} recoveryReviewRequired={api.recoveryReviewRequired} />
+      )}
       <div className="section">
         <div className="section-head">
           <span>通知栏计时</span>
@@ -495,7 +500,9 @@ export function Settings({ api }: { api: AppApi }) {
           <span>数据</span>
         </div>
         <p className="hint">
-          所有记录只存在这台手机里（应用私有目录），保存时会保留备份。
+          {import.meta.env.VITE_NETWORK_VARIANT
+            ? '本机记录保存在应用私有目录，配对后可单向同步业务镜像到自己的接收端。'
+            : '所有记录只存在这台手机里（应用私有目录），保存时会保留备份。'}
           <strong>卸载前请先做一次全量备份</strong>，否则数据会跟着 App 一起删除。
         </p>
         <div className="buttons-grid">
@@ -881,8 +888,12 @@ export function Settings({ api }: { api: AppApi }) {
           <span>关于</span>
         </div>
         <p className="tiny">
-          清醒时光单机版 v{device?.versionName ?? version} · 包名{' '}
-          {device?.packageName ?? 'com.personal.waketime.offline'}
+          清醒时光{import.meta.env.VITE_NETWORK_VARIANT ? '联网版' : '单机版'} v
+          {device?.versionName ?? version} · 包名{' '}
+          {device?.packageName ??
+            (import.meta.env.VITE_NETWORK_VARIANT
+              ? 'com.personal.waketime.network'
+              : 'com.personal.waketime.offline')}
           {device
             ? ` · ${device.manufacturer} ${device.model} · Android ${device.androidRelease} (SDK ${device.sdkInt}) · WebView ${device.webViewVersion}`
             : ''}

@@ -1,5 +1,6 @@
 import { summarizeCycle, type Cycle } from '../time-tracking/index';
 import { cycleEligibility, unresolvedWakeDay, type AttributionContext } from './metricEligibility';
+import { analysisDateKey, clockParts } from './analysisTime';
 
 export interface TrendDay {
   /** 周期 id（旧数据是醒来日期，新数据是 id） */
@@ -47,18 +48,20 @@ export interface TrendSummary {
 
 const DAY = 86_400_000;
 
-export function wakeDateOf(ms: number): string {
-  const d = new Date(ms);
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+export function wakeDateOf(ms: number, timeZone?: string): string {
+  return analysisDateKey(ms, timeZone);
 }
 
 /** 入睡/起床时刻折算成"距离当天 00:00 的分钟数"，凌晨（0~6 点）按 +24h 处理，
  * 这样 23:50 和 00:10 在趋势图上是相邻的（1430 与 1450），不会画成跳变。 */
-export function clockMinutesLateNight(ms: number, lateNightCutoffHour = 12): number {
-  const d = new Date(ms);
-  const minutes = d.getHours() * 60 + d.getMinutes();
-  return d.getHours() < lateNightCutoffHour ? minutes + 24 * 60 : minutes;
+export function clockMinutesLateNight(
+  ms: number,
+  lateNightCutoffHour = 12,
+  timeZone?: string,
+): number {
+  const { hour, minute } = clockParts(ms, timeZone);
+  const minutes = hour * 60 + minute;
+  return hour < lateNightCutoffHour ? minutes + 24 * 60 : minutes;
 }
 
 /**
@@ -70,20 +73,22 @@ export function buildTrend(
   cycles: Cycle[],
   nowMs = Date.now(),
   context: AttributionContext = {},
+  timeZone?: string,
 ): TrendDay[] {
   const sorted = [...cycles].sort((a, b) => a.wakeAtMs - b.wakeAtMs);
   return sorted.map((c, i) => {
     const next = sorted[i + 1];
     const prev = sorted[i - 1];
     const totals = summarizeCycle(c, nowMs);
+    const wakeDate = wakeDateOf(c.wakeAtMs, timeZone);
     const eligibility = cycleEligibility(
       c,
       nowMs,
-      unresolvedWakeDay(c, wakeDateOf(c.wakeAtMs), nowMs, context),
+      unresolvedWakeDay(c, wakeDate, nowMs, context, timeZone),
     );
     return {
       id: c.id,
-      wakeDate: wakeDateOf(c.wakeAtMs),
+      wakeDate,
       sleepAtMs: c.sleepAtMs,
       wakeAtMs: c.wakeAtMs,
       sleepDurationMs: totals.totalSleepMs,
@@ -102,7 +107,7 @@ export function buildTrend(
   });
 }
 
-export function summarizeTrend(days: TrendDay[]): TrendSummary {
+export function summarizeTrend(days: TrendDay[], timeZone?: string): TrendSummary {
   const withDrift = days.filter((d) => d.driftMs !== null);
   let overrunStreak = 0;
   let shrinkStreak = 0;
@@ -154,11 +159,12 @@ export function summarizeTrend(days: TrendDay[]): TrendSummary {
     mainSleepSamples: mainSamples.length,
     awakeSamples: awakeSamples.length,
     timeSamples: validTimes.length,
-    avgSleepMinutes: mean(validTimes.map((d) => clockMinutesLateNight(d.sleepAtMs))),
+    avgSleepMinutes: mean(validTimes.map((d) => clockMinutesLateNight(d.sleepAtMs, 12, timeZone))),
     avgWakeMinutes: mean(
-      validTimes.map(
-        (d) => new Date(d.wakeAtMs).getHours() * 60 + new Date(d.wakeAtMs).getMinutes(),
-      ),
+      validTimes.map((d) => {
+        const { hour, minute } = clockParts(d.wakeAtMs, timeZone);
+        return hour * 60 + minute;
+      }),
     ),
   };
 }

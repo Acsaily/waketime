@@ -11,7 +11,11 @@ template: meta-codex-land/minimal@0.1.0
 
 自用的安卓 App：记录每天睡眠起止与清醒时间（倒计时 / 秒表 / 计次备注），按天存档，可导出 TXT / PDF / JSON 给电脑上的 AI 做作息分析。侧载安装、不联网、无账号。
 
-## Current work（2026-11-27）
+## Current work（2026-12-10）
+
+独立联网预览叠加 PR5 `feat/cycle-recovery`，待审与上游体验验收。参见 [Q1–Q18正式规格](../superpowers/specs/2026-12-10-network-sync-design.md)、[实施计划](../superpowers/plans/2026-12-10-network-sync.md)、[接收端运行说明](../../receiver/README.md) 和 [验收证据](../outcomes/2026-12-10-network-sync.md)。
+
+## 工程重构阶段（2026-11-27）
 
 `refactor/eng` 分支已完成行为保持式源码重构与本地严格验收：领域优先模块化单体、统一应用协调、UI feature 化、可执行本地质量门与独立验证。行为/数据基线是 v0.9.0（`8307835`，schema 3）；用户数据与已发布版本不变。用户确认本轮按现有证据收尾。
 
@@ -46,7 +50,7 @@ v0.6.0 历史页已改为「周趋势 / 每日明细」两块面板并同签名�
 - 实施计划：`docs/superpowers/plans/2026-10-26-waketime-app.md`
 - GPT 协作记录：`docs/gpt-ds/`
 - 真机证据：`docs/shots/`、`docs/backup-from-phone/`
-- 交付物：仓库根目录 `waketime-<version>-release.apk`（当前 0.1.0 ~ 0.9.0）
+- 交付物：`dist/apks/`，正式版 `waketime-<version>-release.apk`，预览独立命名；不进 Git。
 
 ## 代码地图
 
