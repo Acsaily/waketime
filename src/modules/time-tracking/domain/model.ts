@@ -52,6 +52,8 @@ export interface SleepMetrics {
 }
 
 export interface Cycle {
+  /** Detached running segment with zero observed duration; never contributes time. */
+  detachedIntent?: Segment;
   /** Missing in legacy records; closedAtMs continues to denote a factual boundary. */
   lifecycle?: 'active' | 'needs-review' | 'closed';
   unknownIntervals?: UnconfirmedInterval[];

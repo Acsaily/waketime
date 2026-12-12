@@ -259,6 +259,21 @@ export function validateCycles(input: unknown, now: () => number = Date.now): Cy
         ))
     )
       return null;
+    if (c.detachedIntent !== undefined) {
+      const s = c.detachedIntent;
+      if (
+        !s ||
+        typeof s.id !== 'string' ||
+        !s.id ||
+        s.endAtMs !== 0 ||
+        !Number.isSafeInteger(s.startAtMs) ||
+        typeof s.note !== 'string' ||
+        !isCategoryId(s.category) ||
+        !['app', 'notification'].includes(s.source) ||
+        c.session?.segments.some((a) => a.id === s.id)
+      )
+        return null;
+    }
     if (c.session != null) {
       if (!Array.isArray(c.session.segments) || !['running', 'ended'].includes(c.session.status))
         return null;
@@ -305,6 +320,7 @@ export function validateCycles(input: unknown, now: () => number = Date.now): Cy
     out.push(
       sanitizeCycle({
         id: c.id,
+        ...(c.detachedIntent ? { detachedIntent: c.detachedIntent } : {}),
         ...(c.lifecycle ? { lifecycle: c.lifecycle } : {}),
         ...(c.unknownIntervals ? { unknownIntervals: c.unknownIntervals } : {}),
         ...(c.reviewBoundary ? { reviewBoundary: c.reviewBoundary } : {}),

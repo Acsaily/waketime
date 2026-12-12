@@ -811,6 +811,9 @@ export function previewRestore(
       ...(source.unknownIntervals ?? []).filter((u) => u.endAtMs === null).map((u) => u.startAtMs),
     ),
   );
+  const capturedTail = source.session.segments.find(
+    (s) => s.endAtMs === 0 && s.startAtMs === boundary,
+  );
   const segments: Segment[] = source.session.segments
     .map((s) => (s.endAtMs ? { ...s } : { ...s, endAtMs: Math.max(s.startAtMs, boundary) }))
     .filter((s) => s.endAtMs > s.startAtMs);
@@ -846,6 +849,7 @@ export function previewRestore(
       note: '',
       origin: 'inferred',
       confirmation: 'inferred',
+      ...(capturedTail ? { ...capturedTail, startAtMs: asOfMs } : {}),
     });
   segments.forEach((s, index) => {
     s.seq = index + 1;

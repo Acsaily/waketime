@@ -21,6 +21,9 @@ export function applyLiveState(data: AppData, live: LiveState, nowMs: number): A
   const prev = data.cycles.find((c) => c.id === live.cycleId);
   const cycle: Cycle = {
     id: live.cycleId,
+    ...(prev?.detachedIntent && live.status === 'ended'
+      ? { detachedIntent: prev.detachedIntent }
+      : {}),
     ...(live.lifecycle ? { lifecycle: live.lifecycle } : {}),
     ...(live.reviewBoundary ? { reviewBoundary: live.reviewBoundary } : {}),
     ...(live.unknownIntervals ? { unknownIntervals: live.unknownIntervals } : {}),

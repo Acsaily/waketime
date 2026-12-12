@@ -67,15 +67,15 @@ function release(ranges: UnconfirmedInterval[], s: Segment, cycleId: string | nu
 export function observedCycle(c: Cycle, now: number): Cycle {
   if (c.closedAtMs !== null) return c;
   const facts = effectiveFacts(c, now);
-  const unknown = facts.unknown;
-  const segments = facts.segments.filter(
+  // A detached stopwatch opened at capture has identity but no elapsed time.
+  // Keep its metadata off the measured timeline until an explicit restart.
+  const intent = c.session?.segments.find(
     (s) =>
-      s.endAtMs ||
-      s.startAtMs !== now ||
-      s.note ||
-      s.confirmation === 'confirmed' ||
-      !unknown.some((u) => u.startAtMs === now && u.endAtMs === null),
+      !s.endAtMs &&
+      c.unknownIntervals?.some((u) => u.endAtMs === null && u.startAtMs === s.startAtMs),
   );
+  const unknown = facts.unknown;
+  const segments = facts.segments.filter((s) => s !== intent);
   if (c.session?.status === 'ended' && !unknown.some((u) => u.endAtMs === null)) {
     const last = Math.max(
       c.wakeAtMs,
@@ -93,6 +93,7 @@ export function observedCycle(c: Cycle, now: number): Cycle {
   }
   return {
     ...c,
+    ...(intent ? { detachedIntent: intent } : {}),
     unknownIntervals: unknown,
     session: c.session
       ? { ...c.session, segments, status: segments.some((s) => !s.endAtMs) ? 'running' : 'ended' }
@@ -281,6 +282,7 @@ export function resumeProblem(c: Cycle, now: number) {
     return '没有可接续的起床记录';
   if (
     c.reviewBoundary?.blockedDuringNap ||
+    c.detachedIntent?.category === 'sleep' ||
     c.session?.segments.some((s) => !s.endAtMs && s.category === 'sleep')
   )
     return '上次补觉的结束时间待确认';
@@ -309,13 +311,8 @@ export function resumeCycle(c: Cycle, now: number): Cycle {
   const problem = resumeProblem(c, now);
   if (problem) throw Error(problem);
   const observed = observedCycle(c, now);
-  const tail = c.session?.segments.find(
-    (s) =>
-      !s.endAtMs &&
-      s.startAtMs === now &&
-      c.unknownIntervals?.some((u) => u.endAtMs === null && u.startAtMs === now),
-  );
-  const segments = (observed.session?.segments ?? []).filter((s) => s !== tail);
+  const tail = observed.detachedIntent;
+  const segments = observed.session?.segments ?? [];
   if (segments.some((s) => !s.endAtMs || s.endAtMs > now))
     throw Error('上次计时没有可信的结束时间，请核对历史记录');
   const unknown = (observed.unknownIntervals ?? [])
@@ -352,7 +349,6 @@ export function resumeCycle(c: Cycle, now: number): Cycle {
         {
           id: crypto.randomUUID(),
           seq: 0,
-          startAtMs: now,
           endAtMs: 0,
           category: 'unclassified',
           note: '',
@@ -360,6 +356,7 @@ export function resumeCycle(c: Cycle, now: number): Cycle {
           origin: 'inferred',
           confirmation: 'inferred',
           ...tail,
+          startAtMs: now,
         },
       ]),
     },

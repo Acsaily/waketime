@@ -537,3 +537,25 @@ it('can resume after exporting a partially filled history-only tail before start
     [day + 16 * H, now],
   ]);
 });
+
+it('retains a note created exactly at capture when resuming later, without claiming the gap', async () => {
+  const f = await setup(idle, now + H);
+  const c = structuredClone(full.cycles[0]);
+  c.session!.status = 'running';
+  c.session!.segments.push({
+    ...segment('intent', now, 0, 'work', 'keep'),
+    seq: 2,
+    confirmation: 'confirmed',
+  });
+  await f.app.restore({ ...full, cycles: [c] }, 'merge', {});
+  await f.app.saveActivity(activity(14, 16));
+  await f.app.resumeLocal('day');
+  expect(f.live().segments.at(-1)).toMatchObject({
+    id: 'intent',
+    note: 'keep',
+    category: 'work',
+    startAtMs: now + H,
+    endAtMs: 0,
+  });
+  expect(f.live().unknownIntervals!.at(-1)).toMatchObject({ startAtMs: now, endAtMs: now + H });
+});
