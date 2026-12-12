@@ -90,6 +90,15 @@ describe('buildTrend / summarizeTrend（超时与缩减）', () => {
     expect(t[2].durationDeltaMs).toBe(0.5 * 3600_000); // 7.5h(23:30→07:00) - 7h
   });
 
+  it('excludes incomplete total sleep and awake independently of valid main sleep', () => {
+    const c = { ...cycles[0], lifecycle: 'needs-review' as const };
+    const s = summarizeTrend(buildTrend([c], d1Wake + 2 * 3600_000));
+    expect(s.avgSleepMs).toBeNull();
+    expect(s.avgAwakeMs).toBeNull();
+    expect(s.avgMainSleepMs).toBe(6 * 3600_000);
+    expect(s.sleepSamples).toBe(0);
+    expect(s.mainSleepSamples).toBe(1);
+  });
   it('汇总：累计超时/缩减、连续方向', () => {
     const s = summarizeTrend(buildTrend(cycles));
     expect(s.totalOverrunMs).toBe(3600_000);

@@ -104,6 +104,7 @@ function oracle(cycle: Cycle, now: number) {
     napMs: nap,
     totalSleepMs: main + nap,
     awakeMs: awake,
+    unknownMs: 0,
     workMs: buckets.work ?? 0,
     dailyMs: buckets.daily ?? 0,
     unclassifiedMs: buckets.unclassified,

@@ -4,6 +4,7 @@ import {
   defaultData,
   buildDayTxt,
   buildBackupJson,
+  applyLiveState,
   buildPdfBlocks,
   type FilePort,
   type AppData,
@@ -11,6 +12,7 @@ import {
   type LiveState,
   type TimerPort,
   type RecordStorePort,
+  type RecoveryOperation,
 } from '../../src/application/index';
 import {
   cycleIdFor,
@@ -43,6 +45,7 @@ function live(): LiveState {
     targetAtMs: T + 16 * H,
     sessionId: 's',
     sessionStartedAtMs: T,
+    revision: 0,
     notificationsEnabled: true,
     clockAnomaly: false,
     segments: [segment('j', T, 0, 'unclassified', '')],
@@ -73,7 +76,8 @@ function fixture({
   let loadGate: Promise<void> | undefined;
   let loadFault: Error | undefined;
   let readFault: Error | undefined;
-  let beforeStart: (() => void) | undefined;
+  let beforeReplace: (() => void) | undefined;
+  let operation: RecoveryOperation | null = null;
   let afterEdit: (() => void) | undefined;
   let screenshotFault: Error | undefined;
   const store: RecordStorePort = {
@@ -81,7 +85,7 @@ function fixture({
       calls.push('load');
       await loadGate;
       if (loadFault) throw loadFault;
-      return { data: clone(persisted), recoveredFrom: 'data.prev.json' };
+      return { data: clone(persisted), recoveredFrom: operation ? null : 'data.prev.json' };
     },
     async save(data) {
       calls.push('save');
@@ -89,6 +93,16 @@ function fixture({
       saves.push(copy);
       await saveFaults.shift()?.();
       persisted = copy;
+    },
+    async prepareRecovery(next) {
+      operation = clone(next);
+    },
+    async loadRecovery() {
+      return clone(operation);
+    },
+    async completeRecovery(operationId) {
+      if (operation?.operationId !== operationId) throw new Error('unexpected operation');
+      operation = null;
     },
   };
   const open = (category = 'unclassified'): Segment => ({
@@ -101,6 +115,7 @@ function fixture({
     tail.note = note;
     tail.source = source;
     state.segments.push(open(category));
+    if (state.revision !== undefined) state.revision++;
     return clone(state);
   }
   const timer: TimerPort = {
@@ -114,9 +129,13 @@ function fixture({
       }
       return clone(state);
     },
+    async captureBackupState() {
+      return { state: clone(state), capturedAtMs: time };
+    },
     async startCycle(input) {
       calls.push('startCycle');
-      beforeStart?.();
+      if (input.expectedRevision !== undefined && input.expectedRevision !== state.revision)
+        throw new Error('计时记录已变化');
       state = {
         ...live(),
         ...input,
@@ -125,6 +144,21 @@ function fixture({
         sessionStartedAtMs: time,
         segments: [segment(`new-${++id}`, input.wakeAtMs, 0, 'unclassified', '')],
       };
+      return clone(state);
+    },
+    async replaceStateIfUnchanged({ candidate, expectedRevision, operationId }) {
+      beforeReplace?.();
+      if (state.revision !== expectedRevision) throw new Error('计时记录已变化');
+      state = {
+        ...clone(candidate),
+        revision: expectedRevision + 1,
+        maintenanceOperationId: operationId,
+      };
+      return clone(state);
+    },
+    async finishMaintenance({ operationId }) {
+      if (state.maintenanceOperationId !== operationId) throw new Error('unexpected maintenance');
+      state = { ...state, maintenanceOperationId: undefined, completedOperationId: operationId };
       return clone(state);
     },
     async lap({ note }) {
@@ -282,8 +316,8 @@ function fixture({
       screenshotFault = new Error('shot failed');
     },
     notificationLap: () => switchSegment('unclassified', 'notification note', 'notification'),
-    onBeforeStart: (fn: () => void) => {
-      beforeStart = fn;
+    onBeforeReplace: (fn: () => void) => {
+      beforeReplace = fn;
     },
     onAfterEdit: (fn: () => void) => {
       afterEdit = fn;
@@ -314,6 +348,58 @@ function records(app: ReturnType<typeof createApplication>, id = base) {
 }
 
 describe('application coordination without React', () => {
+  it('previews backfill into idle native state with a matching open unknown boundary', async () => {
+    const f = fixture({
+      active: {
+        ...live(),
+        cycleId: '',
+        status: 'idle',
+        sleepAtMs: 0,
+        wakeAtMs: 0,
+        targetAtMs: 0,
+        sessionId: '',
+        sessionStartedAtMs: 0,
+        segments: [],
+        revision: 1,
+      },
+    });
+    await f.app.initialize();
+    const plan = await f.app.previewReconstruction([
+      { sleepAtMs: T - 8 * H, wakeAtMs: T, kind: 'main' },
+    ]);
+    expect(plan.conflicts).toEqual([]);
+    expect(plan.nativeCandidate?.lifecycle).toBe('needs-review');
+    expect(plan.nativeCandidate?.status).toBe('ended');
+    expect(plan.nativeCandidate?.reviewBoundary?.blockedAtMs).toBe(T);
+    expect(plan.nativeCandidate?.unknownIntervals).toMatchObject([{ startAtMs: T, endAtMs: null }]);
+    expect(plan.candidate.cycles[0].session?.id).toBe(plan.nativeCandidate?.sessionId);
+  });
+  it('reassigns previously global unknown to newly recorded cycle without duplicating attribution', async () => {
+    const initial: AppData = {
+      ...defaultData(),
+      unknownIntervals: [
+        {
+          id: 'global',
+          cycleId: null,
+          startAtMs: T - 10 * H,
+          endAtMs: null,
+          reason: 'missed-recording',
+        },
+      ],
+    };
+    const f = fixture({ native: false, initial });
+    await f.app.initialize();
+    const plan = await f.app.previewReconstruction([
+      { sleepAtMs: T - 8 * H, wakeAtMs: T, kind: 'main' },
+    ]);
+    expect(plan.candidate.unknownIntervals).toMatchObject([
+      { id: 'global', startAtMs: T - 10 * H, endAtMs: T - 8 * H },
+    ]);
+    expect(plan.candidate.cycles[0].unknownIntervals).toMatchObject([
+      { startAtMs: T, endAtMs: null },
+    ]);
+    expect(plan.checkpoint.unknownIntervals).toEqual(initial.unknownIntervals);
+  });
   it('initializes only once, publishes migration then native mirror and supplies stable snapshots', async () => {
     const f = fixture();
     const prev = f.app.getSnapshot();
@@ -321,7 +407,7 @@ describe('application coordination without React', () => {
     expect(f.app.getSnapshot()).toBe(prev);
     const off = f.app.subscribe(() => snapshots.push(f.app.getSnapshot()));
     await Promise.all([f.app.initialize(), f.app.initialize()]);
-    expect(f.calls).toEqual(['load', 'save', 'getState', 'save']);
+    expect(f.calls).toEqual(['getState', 'load', 'save', 'getState', 'save']);
     expect(f.app.getSnapshot()).toMatchObject({
       ready: true,
       loadFailed: false,
@@ -382,7 +468,7 @@ describe('application coordination without React', () => {
   );
 
   it('explicit restore cannot override a future main through the real store guard', async () => {
-    const future = JSON.stringify({ ...historyData(), schemaVersion: 4 });
+    const future = JSON.stringify({ ...historyData(), schemaVersion: 5 });
     let raw = future;
     let writes = 0;
     const store = createBrowserRecordStore({
@@ -742,7 +828,7 @@ describe('application coordination without React', () => {
     await expect(
       f.app.readRestoreFile({
         async text() {
-          return JSON.stringify({ ...legacy, schemaVersion: 4 });
+          return JSON.stringify({ ...legacy, schemaVersion: 5 });
         },
       }),
     ).rejects.toThrow('不兼容');
@@ -774,24 +860,28 @@ describe('application coordination without React', () => {
   );
 
   it('begins a same-day cycle with next unused ID and closes the prior open tail as pre-sleep', async () => {
-    const d = defaultData();
-    d.cycles = [cycle([], `${base}-2`), cycle([], `${base}-4`)];
-    const f = fixture({ initial: d });
+    const historical = historyData();
+    const prior = historical.cycles[0];
+    historical.cycles = [
+      { ...prior, id: `${base}-2` },
+      { ...prior, id: `${base}-4` },
+    ];
+    const f = fixture({ initial: historical });
     await f.app.initialize();
     await f.app.updateSleepMetrics(base, {
       screenshotPath: 'keep.jpg',
       sleepMetrics: { score: 80, note: 'keep', reportedTotalMs: null },
     });
-    const newWake = T + H; // T is midnight or 16:00 depending on zone, both remain same local date here.
-    await f.app.beginNextCycle({ wakeAtMs: newWake, sleepDurationMs: H / 2 });
+    const newWake = T + 2 * H;
+    await f.app.beginNextCycle({ wakeAtMs: newWake, sleepDurationMs: H });
     expect(f.app.getSnapshot().live!.cycleId).toBe(`${base}-3`);
     expect(records(f.app)).toMatchObject({
-      closedAtMs: T + H / 2,
+      closedAtMs: T + H,
       screenshotPath: 'keep.jpg',
       sleepMetrics: { score: 80 },
       session: {
         status: 'ended',
-        segments: [{ id: 'j', endAtMs: T + H / 2, category: 'pre-sleep' }],
+        segments: [{ id: 'j', endAtMs: T + H, category: 'pre-sleep' }],
       },
     });
   });
@@ -882,22 +972,35 @@ describe('application coordination without React', () => {
     expect(f.calls.slice(count)).not.toContain('startCycle');
   });
 
-  it('known baseline limitation: next cycle can proceed after failed refresh', async () => {
+  it('keeps the prior cycle intact if a duration-based save cannot read the live state', async () => {
     const f = fixture();
     await f.app.initialize();
+    const before = f.persisted();
     f.failRead();
-    await f.app.beginNextCycle({ wakeAtMs: T + 12 * H, sleepDurationMs: 8 * H });
-    expect(f.calls).toContain('startCycle');
-    expect(f.app.getSnapshot().error).toContain('native read failed');
+    await expect(
+      f.app.beginNextCycle({ wakeAtMs: T + 3 * H, sleepDurationMs: 2 * H }),
+    ).rejects.toThrow('无法读取当前计时状态');
+    expect(f.calls).not.toContain('startCycle');
+    expect(f.persisted()).toEqual(before);
   });
 
-  it('known baseline limitation: lap between refresh and native start is absent from old history', async () => {
-    const f = fixture();
+  it('rejects a stale ordinary start rather than discarding a concurrent notification lap', async () => {
+    const f = fixture({ active: { ...live(), revision: 12 } });
     await f.app.initialize();
-    f.onBeforeStart(f.notificationLap);
-    await f.app.beginNextCycle({ wakeAtMs: T + 12 * H, sleepDurationMs: 8 * H });
-    expect(records(f.app).session!.segments.map((s) => s.id)).toEqual(['j']);
-    expect(records(f.app).session!.segments[0].note).toBe('');
+    f.onBeforeReplace(f.notificationLap);
+    const before = f.persisted();
+    await expect(
+      f.app.beginNextCycle({ wakeAtMs: T + 3 * H, sleepDurationMs: 2 * H }),
+    ).rejects.toThrow('计时记录已变化');
+    expect(f.persisted()).toEqual(before);
+    expect(f.nativeState()).toMatchObject({
+      cycleId: base,
+      revision: 13,
+      segments: [
+        expect.objectContaining({ note: 'notification note' }),
+        expect.objectContaining({ endAtMs: 0 }),
+      ],
+    });
   });
 
   it.each(['startNap', 'endNap'] as const)(
@@ -1144,7 +1247,25 @@ describe('application coordination without React', () => {
       },
       {
         name: `waketime-backup-${new Date(exportClock()).toISOString().slice(0, 10)}.json`,
-        text: buildBackupJson(data.cycles, data.settings, exportClock),
+        text: JSON.stringify(
+          {
+            ...JSON.parse(
+              buildBackupJson(
+                applyLiveState(data, f.nativeState(), exportClock()).cycles,
+                data.settings,
+                exportClock,
+              ),
+            ),
+            exportScope: 'full',
+            capturedAtMs: exportClock(),
+            timerState: f.nativeState(),
+            unknownIntervals: [],
+            dayResolutions: [],
+            statisticsVersion: 2,
+          },
+          null,
+          2,
+        ),
       },
     ]);
     expect(f.sharedFiles[0].text).toContain('exported note');
@@ -1152,15 +1273,17 @@ describe('application coordination without React', () => {
     const single = JSON.parse(f.sharedFiles[1].text);
     const backup = JSON.parse(f.sharedFiles[2].text);
     expect(single).toMatchObject({
-      schemaVersion: 3,
+      schemaVersion: 4,
       exportedAtMs: exportClock(),
       cycles: [selected],
       cycleSummaries: [{ cycleId: base, awakeMs: 5 * H }],
     });
     expect(backup).toMatchObject({
-      schemaVersion: 3,
+      schemaVersion: 4,
+      exportScope: 'full',
+      capturedAtMs: exportClock(),
       exportedAtMs: exportClock(),
-      cycles: data.cycles,
+      cycles: applyLiveState(data, f.nativeState(), exportClock()).cycles,
     });
     expect(backup.cycleSummaries).toHaveLength(2);
     expect(f.pdfRequests).toEqual([
@@ -1258,7 +1381,7 @@ describe('application coordination without React', () => {
     expect(await f.app.exportRecords('pdf', base)).toContain('2 KB');
     await f.app.exportRecords('json', base);
     expect(f.calls.find((c) => c.startsWith(`share:waketime-${base}.json:`))).toContain(
-      '"schemaVersion": 3',
+      '"schemaVersion": 4',
     );
     expect(f.saves).toHaveLength(n);
   });

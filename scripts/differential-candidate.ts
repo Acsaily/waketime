@@ -44,3 +44,5 @@ export {
 export { uniqueCycleId } from '../src/modules/time-tracking/index';
 export { buildBackupJson, buildDayTxt } from '../src/application/index';
 export { buildPdfBlocks } from '../src/application/index';
+export { periodRange, previewPeriod, buildPeriodExport } from '../src/application/periodExport';
+export { latestRecordedBoundary } from '../src/modules/time-tracking/index';

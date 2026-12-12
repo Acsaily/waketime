@@ -3,6 +3,7 @@ import type { AppData } from './recordCodec';
 import {
   computeCycle,
   repairWakeGap,
+  reconcileGlobalUnknown,
   sanitizeSegments,
   closeForNextSleep,
   type Cycle,
@@ -21,7 +22,16 @@ export function applyLiveState(data: AppData, live: LiveState, nowMs: number): A
   const prev = data.cycles.find((c) => c.id === live.cycleId);
   const cycle: Cycle = {
     id: live.cycleId,
-    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    ...(prev?.detachedIntent && live.status === 'ended'
+      ? { detachedIntent: prev.detachedIntent }
+      : {}),
+    ...(live.lifecycle ? { lifecycle: live.lifecycle } : {}),
+    ...(live.reviewBoundary ? { reviewBoundary: live.reviewBoundary } : {}),
+    ...(live.unknownIntervals ? { unknownIntervals: live.unknownIntervals } : {}),
+    timeZone:
+      live.revision !== undefined && prev
+        ? prev.timeZone
+        : Intl.DateTimeFormat().resolvedOptions().timeZone,
     sleepAtMs: live.sleepAtMs,
     wakeAtMs: live.wakeAtMs,
     ...derived,
@@ -36,6 +46,7 @@ export function applyLiveState(data: AppData, live: LiveState, nowMs: number): A
         sanitizeSegments(live.segments.map((s) => ({ ...s }))),
         live.wakeAtMs,
         live.cycleId,
+        live.unknownIntervals,
       ),
     },
     closedAtMs: null,
@@ -45,16 +56,26 @@ export function applyLiveState(data: AppData, live: LiveState, nowMs: number): A
     createdAtMs: prev?.createdAtMs ?? nowMs,
     updatedAtMs: nowMs,
   };
+  if (prev && live.revision !== undefined) {
+    const canonical = (value: unknown): string =>
+      JSON.stringify(value, (_key, v: unknown) =>
+        v && typeof v === 'object' && !Array.isArray(v)
+          ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a.localeCompare(b)))
+          : v,
+      );
+    const unchanged = canonical({ ...cycle, updatedAtMs: prev.updatedAtMs }) === canonical(prev);
+    if (unchanged) cycle.updatedAtMs = prev.updatedAtMs;
+  }
 
   // 新周期比旧周期晚：把旧周期关掉（结束时间 = 新周期的入睡时刻），
   // 同时封口旧会话里没结束的段，否则历史里会留下一个永远“进行中”的段。
   // 最后一次计次到睡觉的开放尾段，默认标成“睡前时间（待分配）”；不改其他未分类段。
   const cycles = data.cycles
     .filter((c) => c.id !== cycle.id)
-    .map((c) => closeForNextSleep(c, live.sleepAtMs, nowMs));
+    .map((c) => (c.lifecycle === 'needs-review' ? c : closeForNextSleep(c, live.sleepAtMs, nowMs)));
 
   const sorted = [...cycles, cycle].sort((a, b) => b.wakeAtMs - a.wakeAtMs);
-  return {
+  return reconcileGlobalUnknown({
     ...data,
     settings: {
       ...data.settings,
@@ -64,7 +85,7 @@ export function applyLiveState(data: AppData, live: LiveState, nowMs: number): A
       ),
     },
     cycles: sorted,
-  };
+  });
 }
 
 export function updateCycle(

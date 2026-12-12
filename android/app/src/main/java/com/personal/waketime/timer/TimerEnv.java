@@ -33,7 +33,10 @@ public final class TimerEnv {
 
         @Override
         public void put(String key, String value) {
-            prefs.edit().putString(key, value).commit();
+            if (!prefs.edit().putString(key, value).commit()) {
+                throw new TimerRepository.UncertainWriteException("原生计时保存失败；请保留记录并重新打开 App");
+            }
+            if (!value.equals(prefs.getString(key, null))) throw new TimerRepository.UncertainWriteException("原生计时回读不一致");
         }
     }
 

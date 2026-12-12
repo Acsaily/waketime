@@ -1,3 +1,8 @@
+export { buildDailyRecords, coverageOf } from './dailyRecords';
+export { buildCalendarDayTotals } from './calendarTotals';
+export { cycleEligibility, cycleAttribution } from './metricEligibility';
+export type { AttributionContext } from './metricEligibility';
+export type { DailyRecord, DailyRecordStatus } from './dailyRecords';
 export type { DayMetric, WeekMetric, DriftPoint, WeekStats, MonthCell, MonthView } from './history';
 export {
   startOfLocalDayMs,
@@ -45,6 +50,7 @@ export {
   summaryRows,
   buildCategoryDayTotals,
   buildCategoryPeriod,
+  buildCategoryPeriodFromTotals,
   categoryEntries,
   entryBucketMs,
   percentMap,

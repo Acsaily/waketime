@@ -1,9 +1,9 @@
 import { useRef } from 'react';
-import type { Cycle, Segment } from '../../modules/time-tracking/index';
+import type { Cycle } from '../../modules/time-tracking/index';
 import type { CategoryDefinition } from '../../modules/classification/index';
 import { categoryPath, completeCategories } from '../../modules/classification/index';
 import { categoryColor } from '../../modules/classification/index';
-import type { DayMetric, MonthView } from '../../modules/analytics/index';
+import type { DayMetric, MonthView, DailyRecord } from '../../modules/analytics/index';
 import {
   dateKeyOfMs,
   formatClockMinutes,
@@ -12,10 +12,12 @@ import {
   formatSignedShort,
   formatSleepShort,
   summarizeDay,
+  coverageOf,
 } from '../../modules/analytics/index';
 import { summarizeCycle } from '../../modules/time-tracking/index';
 import { formatClock, formatHuman } from '../../modules/time-tracking/index';
-import { Timeline } from '../../shared/ui/Timeline';
+import { DayTimeline, type TimelineActions } from './DayTimeline';
+import type { AppData } from '../../application/index';
 
 function CategoryChips({
   cycle,
@@ -53,6 +55,8 @@ function DayDetail({
   future,
   categories,
   nowMs,
+  data,
+  onActivity,
   onEdit,
 }: {
   cellKey: string;
@@ -61,20 +65,21 @@ function DayDetail({
   future: boolean;
   categories: CategoryDefinition[];
   nowMs: number;
-  onEdit: (cycleId: string, segment: Segment) => void;
-}) {
+  data: AppData;
+} & TimelineActions) {
+  const timeline = (
+    <DayTimeline data={data} dateMs={dateMs} now={nowMs} onEdit={onEdit} onActivity={onActivity} />
+  );
   if (!day) {
     return (
       <section className="history-day-card">
         <div className="history-day-head">
           <div>
             <div className="history-day-title">{formatDayTitle(dateMs)}</div>
-            <p className="history-day-sub">{future ? '这一天还没到' : '这天没有记录'}</p>
+            <p className="history-day-sub">{future ? '这一天还没到' : '当天没有新的起床记录'}</p>
           </div>
         </div>
-        <div className="history-day-empty">
-          {future ? '还没到这一天，先看看别的日期吧。' : '这一天没有睡眠记录。'}
-        </div>
+        {!future && timeline}
       </section>
     );
   }
@@ -83,7 +88,7 @@ function DayDetail({
   const driftClass = day.driftMs === null ? 'none' : day.driftMs > 0 ? '' : 'early';
   const driftText =
     day.driftMs === null
-      ? '缺少下一晚记录'
+      ? '暂无可比数据'
       : `${day.driftMs > 0 ? '晚于' : '早于'}参考截止 ${formatHuman(Math.abs(day.driftMs))}`;
 
   return (
@@ -102,10 +107,12 @@ function DayDetail({
         <span className={`history-drift-pill ${driftClass}`}>{driftText}</span>
       </div>
 
+      {timeline}
       {day.cycles.map((cycle, index) => {
         const totals = summarizeCycle(cycle, nowMs);
         return (
           <div className="history-cycle-block" key={cycle.id}>
+            <div className="history-cycle-head">按起床日归档 · 整个周期</div>
             {day.cycles.length > 1 ? (
               <div className="history-cycle-head">
                 第 {index + 1} 次睡眠 · {formatClock(cycle.sleepAtMs)} →{' '}
@@ -126,14 +133,13 @@ function DayDetail({
                 实际清醒 <b>{formatHuman(totals.awakeMs)}</b>
               </span>
             </div>
+            {totals.unknownMs > 0 || cycle.lifecycle === 'needs-review' ? (
+              <p className="warn-text">
+                待确认 {formatHuman(totals.unknownMs)} · 归属完整度{' '}
+                {Math.round((coverageOf(cycle, nowMs).completeness ?? 0) * 100)}%
+              </p>
+            ) : null}
             <CategoryChips cycle={cycle} categories={categories} nowMs={nowMs} />
-            <Timeline
-              categories={categories}
-              segments={cycle.session?.segments ?? []}
-              now={cycle.closedAtMs ?? nowMs}
-              onEdit={(segment) => onEdit(cycle.id, segment)}
-              emptyHint="这天没有时间轴记录"
-            />
             <div className="history-meta">
               <span>参考截止 {formatClock(cycle.targetAtMs)}（固定）</span>
               <span>
@@ -151,7 +157,7 @@ function DayDetail({
         );
       })}
       <p className="tiny history-edit-hint">
-        点时间段可编辑、拆分或合并相邻连续段。未分类含暂停空档，补觉不计清醒。
+        点时间段可编辑、拆分或合并相邻连续段。跨日时长仅计当天，点开可编辑原段。
       </p>
     </section>
   );
@@ -159,21 +165,25 @@ function DayDetail({
 
 export function HistoryMonthPanel({
   view,
+  records = [],
   selectedKey,
   categories,
   nowMs,
+  data,
+  onActivity,
   onSelectDay,
   onOpenPicker,
   onEdit,
 }: {
   view: MonthView;
+  records?: DailyRecord[];
   selectedKey: string | null;
   categories: CategoryDefinition[];
   nowMs: number;
   onSelectDay: (key: string) => void;
   onOpenPicker: () => void;
-  onEdit: (cycleId: string, segment: Segment) => void;
-}) {
+  data: AppData;
+} & TimelineActions) {
   const detailRef = useRef<HTMLDivElement>(null);
   const selectedCell = selectedKey
     ? (view.cells.find((cell) => cell?.dateKey === selectedKey) ?? null)
@@ -217,7 +227,8 @@ export function HistoryMonthPanel({
           记录 <b>{view.recordedDays}</b> 天
         </span>
         <span>
-          平均睡眠 <b>{view.avgSleepMs === null ? '—' : formatHuman(view.avgSleepMs)}</b>
+          平均睡眠（{view.sleepSamples} 天）{' '}
+          <b>{view.avgSleepMs === null ? '—' : formatHuman(view.avgSleepMs)}</b>
         </span>
         <span>
           平均入睡{' '}
@@ -253,6 +264,18 @@ export function HistoryMonthPanel({
               .filter(Boolean)
               .join(' ');
             const drift = cell.day?.driftMs;
+            const record = records.find((r) => r.dateKey === cell.dateKey);
+            const status = record?.status;
+            const label = status
+              ? {
+                  future: '未来',
+                  'not-started': '未开始',
+                  'today-entry': record?.covered ? '有记录' : '今天',
+                  missing: record?.covered ? '有记录' : '待补录',
+                  partial: '部分',
+                  recorded: '已记录',
+                }[status]
+              : undefined;
             return (
               <button
                 type="button"
@@ -265,8 +288,8 @@ export function HistoryMonthPanel({
                     ? `睡眠 ${formatHuman(cell.day.totalSleepMs)}，相对参考截止 ${drift === null || drift === undefined ? '无法比较' : formatSignedShort(drift)}`
                     : cell.future
                       ? '还没到这一天'
-                      : '没有记录'
-                }`}
+                      : (label ?? '没有记录')
+                }${status === 'partial' ? '，部分记录' : ''}`}
                 onClick={() => pickDay(cell.dateKey)}
               >
                 <span className="history-cal-day">{new Date(cell.dateMs).getDate()}</span>
@@ -274,6 +297,7 @@ export function HistoryMonthPanel({
                   <>
                     <span className="history-cal-sleep">
                       {formatSleepShort(cell.day.totalSleepMs)}
+                      {status === 'partial' ? '*' : ''}
                     </span>
                     <span
                       className={`history-cal-drift ${drift === null || drift === undefined ? 'none' : drift > 0 ? 'late' : 'early'}`}
@@ -282,7 +306,9 @@ export function HistoryMonthPanel({
                     </span>
                   </>
                 ) : (
-                  <span className="history-cal-sleep placeholder">{cell.future ? '' : '—'}</span>
+                  <span className="history-cal-sleep placeholder">
+                    {cell.future ? '' : (label ?? '—')}
+                  </span>
                 )}
               </button>
             );
@@ -314,6 +340,8 @@ export function HistoryMonthPanel({
             categories={categories}
             nowMs={nowMs}
             onEdit={onEdit}
+            data={data}
+            onActivity={onActivity}
           />
         ) : null}
       </div>

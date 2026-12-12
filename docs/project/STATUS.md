@@ -1,11 +1,23 @@
 ---
-updated: 2026-12-07
-status: feat/manual-sleep-start 已实现并通过本地严格门；待独立评审与待审 PR；正式签名缺失
+updated: 2026-12-13
+status: feat/cycle-recovery 睡眠归属返修已通过本地 strict，周期预览版 v0.9.2-cycle-preview.3 待设备验证，PR #5 保持草稿
 ---
 
 # Current status
 
 ## Stage
+
+2026-12-13 事项 #11 复验，`3ae42f4` 修复首次睡眠重复归属、恢复历史后起床计时延迟和旧会话起点倒置。真实暂停与醒后有界缺口仍待确认，跨日活动标明当日时长。预览版 17 已归档，与 16 同包名、同签名。本地 strict 通过，下一步为草稿评审及另行授权的设备覆盖升级、通知和后台计时验证。见[操作区别、复现与交付证据](../outcomes/2026-12-13-sleep-attribution-review.md)。
+
+2026-12-13 事项 #11：`26cfaea` 支持在「历史 → 每日明细」补记、更正和撤销跨日活动，在「今日」用本机已改记录主动接续。未填时段保持未知。预览版 versionCode 16 与上一周期预览包同包名、同签名，已归档。下一步为草稿评审，获设备批次授权后核对覆盖升级、通知及后台行为。见[使用路径、合成复现与交付证据](../outcomes/2026-12-13-activity-recovery.md)。
+
+2026-12-12 事项 #11 复审补修：普通过夜的换周期也先写恢复日志。合成故障测试确认原生提交后、首次历史写入前失败，重开能恢复评分、截图、备注和最新睡前记录，不新增例行永久检查点；见[复审补修证据](../outcomes/2026-12-12-auto-day-sleep.md#复审补修普通换周期的冷启动恢复)。
+
+2026-12-12 事项 #11：PR #5 将原「开启第二天」改为「记录睡眠」，已验证普通过夜及滚动尾段重叠一次保存；今日与分类统计按本地自然日分摊，午夜不重置作息周期。历史、导出仍按起床日。完整本地 strict 通过；独立 debug 包用于体验，不替换正式版。见[行为、证据与升级路径](../outcomes/2026-12-12-auto-day-sleep.md)。
+
+2026-12-09 事项11实施检查点：分支已快进 `cc2c15e`（离线发布 versionCode 14）；schema4、原生24h拦截、CAS 与维护门禁、恢复预览、补录、备份及日期视图已建立纵向链路。授权 MuMu 实例2 中旧 schema3 合成备份经默认历史恢复、人工同ID接续、真实计次及冷重启验证；独立审查仍有合同缺口，通知栏焦点未知停止，GitHub执行环境登录已经恢复，不能宣称完整验收或发布。见 [实现检查点和剩余合同](../outcomes/2026-12-09-cycle-recovery-implementation.md)。下方设计阶段内容保留其历史状态。
+
+2026-12-09 新领域分支 `feat/cycle-recovery`（实际 HEAD 与本地 `origin/main` 同为 `81ec21e`，PR #1、#2、#3 已合入）：用户确认六轮 Q1–Q55 及补充护栏，作息漏记拦截、补录重建、待确认统计、schema 4 向后兼容、完整备份及设备迁移设计已落盘，**尚未实施**。最新基线已核对 PR2 `exportScope/exportRange/partial` 与 PR3 手动入睡/边界验证；原生原子维护门禁和两处存储恢复协议为实施验收前提。参见 [决策及证据边界](../outcomes/2026-12-09-cycle-recovery-domain-research.md)、[设计规格](../superpowers/specs/2026-12-09-cycle-recovery-and-migration-design.md)、[五批次计划](../superpowers/plans/2026-12-09-cycle-recovery-and-migration.md)、[ADR 0007](../adr/0007-cycle-time-attribution-and-schema4.md) 至 [0010](../adr/0010-cross-store-recovery-protocol.md)。下一步：审阅规格和计划，等待实施授权；仅文档更新，未运行新测试、未修改实现/设备或提交推送。
 
 2026-12-07 增量分支 `feat/manual-sleep-start`（基于 `origin/main` / `4d63694`）：在既有“开启第二天”对话框增加可选入睡时间。默认继续按起床时间与睡眠时长反推；用户编辑入睡框后两个时刻成为权威，手动值经应用层校验后原样进入既有原生 `startCycle` 并持久化。手动入睡必须晚于已有记录的最后时间点，冲突在写入前拒绝；原快速/自动路径保持契约。本地严格门通过（255 Vitest / 1 私人样本跳过、9 属性、26 组差分零差异、15 浏览器 E2E、36 原生 JUnit），正在等待独立评审与待审 PR；不改变 schema、版本或已发布数据。详见 [实施与验收记录](../outcomes/2026-12-07-manual-sleep-start.md)。
 

@@ -78,6 +78,7 @@ export function splitSegments(
       startAtMs: start,
       endAtMs: input.cuts[i] ?? target.endAtMs,
       ...input.parts[i],
+      ...(target.origin ? { origin: 'explicit' as const, confirmation: 'confirmed' as const } : {}),
       splitFromId: target.splitFromId || target.id,
     };
   });

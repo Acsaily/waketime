@@ -7,6 +7,7 @@ import {
   type AppData,
   type LoadResult,
   type RecordStorePort,
+  type RecoveryOperation,
 } from '../application/index';
 
 /** Text-file primitives; the store owns write order and recovery policy. */
@@ -40,6 +41,12 @@ export function createBrowserRecordStore(
       const parsed = parseDataText(raw, now);
       if (parsed) return { data: parsed, recoveredFrom: null };
       throw new DataCorruptError('本地数据解析失败', ['localStorage']);
+    },
+    async saveCheckpoint(operationId, before) {
+      const key = `${LS_KEY}.checkpoint.${operationId}`;
+      const text = JSON.stringify(before);
+      storage.setItem(key, text);
+      if (storage.getItem(key) !== text) throw new Error('恢复前记录检查点校验失败');
     },
     save(data) {
       saveChain = saveChain
@@ -156,7 +163,7 @@ export function createRecordStore(
    * 1. 先写 data.tmp.json 并回读校验，保证新内容完整
    * 2. 把当前 data.json 复制一份到 data.prev.json（读+写，绝不先删主文件）
    * 3. 直接覆盖写 data.json，写完回读校验；失败则用 tmp 重写一次
-   * 不保证原子性或严格内容一致；恢复只接受可解析的候选。
+   * 不保证底层原子性；写入回读要求文本一致且可解析，恢复候选仍按合法文件排序。
    */
   async function doSave(data: AppData): Promise<void> {
     const text = JSON.stringify(data);
@@ -164,7 +171,7 @@ export function createRecordStore(
     rejectFutureSchema(await readText(DATA_FILE));
 
     await writeText(TMP_FILE, text);
-    if (!parseDataText(await readText(TMP_FILE), now)) {
+    if ((await readText(TMP_FILE)) !== text || !parseDataText(text, now)) {
       throw new Error('临时数据文件校验失败（未改动主文件）');
     }
 
@@ -178,10 +185,10 @@ export function createRecordStore(
     }
 
     await writeText(DATA_FILE, text);
-    if (!parseDataText(await readText(DATA_FILE), now)) {
+    if ((await readText(DATA_FILE)) !== text || !parseDataText(text, now)) {
       // 主文件写坏了：立刻用 tmp 再兜一次
       await writeText(DATA_FILE, text);
-      if (!parseDataText(await readText(DATA_FILE), now)) {
+      if ((await readText(DATA_FILE)) !== text || !parseDataText(text, now)) {
         throw new Error('主数据文件写入校验失败（可从 data.prev.json 恢复）');
       }
     }
@@ -194,5 +201,74 @@ export function createRecordStore(
     return saveChain;
   }
 
-  return { load, save };
+  // Recovery metadata/checkpoint inside the existing RecordStore directory.
+  const journal = 'waketime/recovery-operation.json';
+  const phaseMarker = 'waketime/recovery-history-verified.json';
+  async function loadRecovery(): Promise<RecoveryOperation | null> {
+    const raw = await readText(journal);
+    if (raw === null) return null;
+    const op = JSON.parse(raw) as RecoveryOperation;
+    if (
+      !op.operationId ||
+      !Number.isSafeInteger(op.expectedRevision) ||
+      !['prepared', 'history-verified'].includes(op.phase) ||
+      (op.checkpoint !== undefined && op.checkpoint !== 'journal-only') ||
+      !op.nativeCandidate ||
+      !parseDataText(JSON.stringify(op.before), now) ||
+      !parseDataText(JSON.stringify(op.candidate), now)
+    ) {
+      throw new DataCorruptError('恢复日志损坏，已停止写入', [journal]);
+    }
+    const phase = await readText(phaseMarker);
+    // The prepared checkpoint is immutable until finalize. A torn phase marker
+    // cannot destroy it: replay under the still-matching native gate is safe.
+    if (phase === JSON.stringify({ operationId: op.operationId, phase: 'history-verified' }))
+      return { ...op, phase: 'history-verified' };
+    return op;
+  }
+  async function prepareRecovery(op: RecoveryOperation): Promise<void> {
+    await ensureDir('waketime');
+    const previous = await loadRecovery();
+    if (previous && previous.operationId !== op.operationId)
+      throw new Error('已有未完成的恢复操作');
+    if (op.phase === 'history-verified') {
+      if (!previous || previous.operationId !== op.operationId) throw new Error('恢复检查点缺失');
+      const marker = JSON.stringify({ operationId: op.operationId, phase: 'history-verified' });
+      await writeText(phaseMarker, marker);
+      if ((await readText(phaseMarker)) !== marker) throw new Error('恢复阶段校验失败');
+      return;
+    }
+    const text = JSON.stringify(op);
+    if (!previous) {
+      if (op.checkpoint !== 'journal-only') await saveCheckpoint(op.operationId, op.before);
+      await writeText(journal, text);
+      if ((await readText(journal)) !== text) throw new Error('恢复检查点校验失败');
+    } else if (JSON.stringify(previous) !== text) throw new Error('恢复检查点内容不一致');
+  }
+  async function completeRecovery(operationId: string): Promise<void> {
+    const op = await loadRecovery();
+    if (!op) return;
+    if (op.operationId !== operationId) throw new Error('恢复日志编号不一致');
+    // Preserve the pre-operation history (including the latest native mirror)
+    // as a verified checkpoint in the existing store. Never replace it with
+    // a later routine mirror or candidate during completion.
+    if (op.phase === 'history-verified' && op.checkpoint !== 'journal-only') {
+      await saveCheckpoint(operationId, op.before);
+    }
+    // Clear prepared first; a leftover phase marker cannot recreate an operation.
+    await fs.remove(journal);
+    if ((await readText(journal)) !== null) throw new Error('恢复日志清理失败');
+    if ((await readText(phaseMarker)) !== null) await fs.remove(phaseMarker);
+  }
+  async function saveCheckpoint(operationId: string, before: AppData) {
+    if (!/^[a-zA-Z0-9-]+$/.test(operationId)) throw new Error('恢复操作编号不合法');
+    await ensureDir(BACKUP_DIR);
+    const checkpoint = `${BACKUP_DIR}/recovery-${operationId}.json`;
+    const text = JSON.stringify(before);
+    const existing = await readText(checkpoint);
+    if (existing !== null && existing !== text) throw new Error('恢复检查点已存在且内容不同');
+    if (existing === null) await writeText(checkpoint, text);
+    if ((await readText(checkpoint)) !== text) throw new Error('恢复前记录检查点校验失败');
+  }
+  return { load, save, loadRecovery, prepareRecovery, completeRecovery, saveCheckpoint };
 }

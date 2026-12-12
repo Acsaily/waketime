@@ -148,7 +148,7 @@ describe('自定义分类与迁移', () => {
     const s = segment();
     delete s.category;
     const data = parseDataText(JSON.stringify({ schemaVersion: 1, cycles: [cycle([s])] }));
-    expect(data?.schemaVersion).toBe(3);
+    expect(data?.schemaVersion).toBe(4);
     expect(data?.settings.categories).toEqual(defaultCategories());
     expect(data?.cycles[0].session?.segments[0].category).toBe('unclassified');
   });

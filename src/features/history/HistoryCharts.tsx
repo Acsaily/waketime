@@ -21,14 +21,20 @@ function dayTitle(day: DayMetric | null): string {
   return `总睡眠 ${formatHuman(day.totalSleepMs)}，入睡 ${formatClockMinutes(day.bedMinutes)}，起床 ${formatClockMinutes(day.wakeMinutes)}`;
 }
 
-export function DurationChart({ week, avgSleepMs }: { week: WeekMetric; avgSleepMs: number }) {
+export function DurationChart({
+  week,
+  avgSleepMs,
+}: {
+  week: WeekMetric;
+  avgSleepMs: number | null;
+}) {
   const gradientId = `hist-bars-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
   const H = 126,
     base = 98,
     plotH = 64;
   const minutes = week.days.map((d) => (d ? d.totalSleepMs / 60_000 : 0));
   const maxMinutes = Math.max(9 * 60, Math.ceil(Math.max(...minutes) / 60) * 60);
-  const avgY = base - (avgSleepMs / 60_000 / maxMinutes) * plotH;
+  const avgY = avgSleepMs === null ? null : base - (avgSleepMs / 60_000 / maxMinutes) * plotH;
   return (
     <svg
       viewBox={`0 0 ${W} ${H}`}
@@ -42,16 +48,18 @@ export function DurationChart({ week, avgSleepMs }: { week: WeekMetric; avgSleep
           <stop offset="1" stopColor="#3f7dff" />
         </linearGradient>
       </defs>
-      <line
-        x1="6"
-        y1={avgY}
-        x2={W - 6}
-        y2={avgY}
-        stroke="#7bd0ff"
-        strokeWidth="1"
-        strokeDasharray="3 4"
-        opacity=".6"
-      />
+      {avgY !== null && (
+        <line
+          x1="6"
+          y1={avgY}
+          x2={W - 6}
+          y2={avgY}
+          stroke="#7bd0ff"
+          strokeWidth="1"
+          strokeDasharray="3 4"
+          opacity=".6"
+        />
+      )}
       {week.days.map((day, i) => {
         const x = i * COL + COL / 2;
         const date = slotDate(week, i);
@@ -76,6 +84,7 @@ export function DurationChart({ week, avgSleepMs }: { week: WeekMetric; avgSleep
                   textAnchor="middle"
                 >
                   {formatSleepShort(day.totalSleepMs)}
+                  {day.completeSleep === false ? '*' : ''}
                 </text>
               </>
             ) : (
@@ -106,7 +115,7 @@ export function IntervalChart({ week }: { week: WeekMetric }) {
   const rowH = 23;
   const top = 18;
   const H = top + 7 * rowH + 21;
-  const recorded = week.days.filter((d): d is DayMetric => d !== null);
+  const recorded = week.days.filter((d): d is DayMetric => d !== null && d.validTimes !== false);
   const axisStart = Math.min(
     AXIS_START,
     ...recorded.map((d) => Math.floor(d.bedMinutes / 60) * 60),
@@ -158,7 +167,7 @@ export function IntervalChart({ week }: { week: WeekMetric }) {
             <text x="0" y={y + 3} fontSize="9.2" fill="#8b94a5">
               {`周${['日', '一', '二', '三', '四', '五', '六'][new Date(date).getDay()]} ${new Date(date).getDate()}`}
             </text>
-            {day ? (
+            {day && day.validTimes !== false ? (
               (() => {
                 const x1 = clampX(xOf(day.bedMinutes));
                 const x2 = clampX(xOf(day.wakeMinutes));

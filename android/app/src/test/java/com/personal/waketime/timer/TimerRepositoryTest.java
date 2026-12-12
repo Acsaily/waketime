@@ -62,6 +62,121 @@ public class TimerRepositoryTest {
     }
 
     @Test
+    public void ambiguousNormalCommitStopsLaterWritesUntilReload() {
+        FakeClock clock = new FakeClock();
+        final Map<String, String> values = new HashMap<>();
+        final boolean[] uncertain = {false};
+        TimerRepository.KeyValueStore disk = new TimerRepository.KeyValueStore() {
+            public String get(String k, String fallback) { return values.containsKey(k) ? values.get(k) : fallback; }
+            public void put(String k, String v) {
+                values.put(k, v);
+                if (uncertain[0]) throw new TimerRepository.UncertainWriteException("ambiguous");
+            }
+        };
+        TimerRepository repo = new TimerRepository(disk, clock);
+        repo.startCycle("c", clock.wall - 8 * 3_600_000L, clock.wall);
+        clock.advance(1000L);
+        uncertain[0] = true;
+        expectFailure(() -> repo.lap("preserve", "notification"));
+        uncertain[0] = false;
+        expectFailure(() -> repo.lap("must not overwrite", "app"));
+        TimerRepository reopened = new TimerRepository(disk, clock);
+        assertEquals("preserve", reopened.getState().segments.get(0).note);
+        assertEquals(2, reopened.getState().segments.size());
+    }
+
+    @Test
+    public void replacementAtomicallyGatesWritesEvenWhenReplacingWithIdle() throws Exception {
+        FakeClock clock = new FakeClock();
+        MemStore store = new MemStore();
+        TimerRepository repo = new TimerRepository(store, clock);
+        repo.startCycle("local", clock.wall - 8 * 3_600_000L, clock.wall);
+        long revision = new org.json.JSONObject(repo.getState().toJson()).optLong("revision");
+        clock.advance(60_000L);
+        repo.lap("new fact", "notification");
+        // Reflection keeps this red executable before the new API exists.
+        try {
+            java.lang.reflect.Method replace = TimerRepository.class.getMethod("replaceStateIfUnchanged", long.class, String.class, String.class);
+            try {
+                replace.invoke(repo, revision, new TimerState().toJson(), "op");
+                org.junit.Assert.fail("stale revision accepted");
+            } catch (java.lang.reflect.InvocationTargetException e) {
+                assertTrue(e.getCause() instanceof IllegalStateException);
+            }
+            long fresh = new org.json.JSONObject(repo.getState().toJson()).getLong("revision");
+            replace.invoke(repo, fresh, new TimerState().toJson(), "op");
+            TimerRepository reopened = new TimerRepository(store, clock);
+            assertEquals("idle", reopened.getState().status);
+            try {
+                reopened.startCycle("new", clock.wall - 8 * 3_600_000L, clock.wall);
+                org.junit.Assert.fail("maintenance gate lost across idle/reopen");
+            } catch (IllegalStateException expected) { }
+            TimerRepository.class.getMethod("finishMaintenance", String.class).invoke(reopened, "op");
+            reopened.startCycle("new", clock.wall - 8 * 3_600_000L, clock.wall);
+            assertEquals("new", reopened.getState().cycleId);
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    @Test
+    public void confirmClosedMigrationGapDoesNotDuplicateRunningTail() throws Exception {
+        FakeClock clock = new FakeClock();
+        TimerRepository repo = new TimerRepository(new MemStore(), clock);
+        long wake = clock.wall - 4 * 3_600_000L;
+        TimerState state = repo.startCycle("c", wake - 8 * 3_600_000L, wake);
+        TimerState candidate = TimerState.fromJson(state.toJson());
+        candidate.segments.get(0).startAtMs = clock.wall - 3_600_000L;
+        candidate.unknownIntervals.put(new org.json.JSONObject().put("id", "gap").put("cycleId", "c").put("startAtMs", wake).put("endAtMs", clock.wall - 3_600_000L).put("reason", "migration-gap"));
+        repo.replaceStateIfUnchanged(state.revision, candidate.toJson(), "op");
+        state = repo.finishMaintenance("op");
+        String tail = state.segments.get(0).id;
+        long limit = state.limitAtMs;
+        state = repo.confirmAwake(wake, wake + 3_600_000L, state.revision);
+        assertEquals(tail, state.openSegment().id);
+        assertEquals(2, state.segments.size());
+        assertEquals(limit, state.limitAtMs);
+        assertEquals(wake + 3_600_000L, state.unknownIntervals.getJSONObject(0).getLong("startAtMs"));
+    }
+
+    @Test
+    public void reviewPreservesNapIntentAcrossReload() {
+        FakeClock clock = new FakeClock();
+        MemStore store = new MemStore();
+        TimerRepository repo = new TimerRepository(store, clock);
+        long wake = clock.wall;
+        repo.startCycle("nap-review", wake - 8 * 3_600_000L, wake);
+        clock.advance(23 * 3_600_000L);
+        repo.startNap();
+        clock.advance(2 * 3_600_000L);
+        TimerState review = repo.getState();
+        assertTrue(review.blockedDuringNap);
+        assertEquals(wake + TimerMath.DAY_MS, review.segments.get(1).endAtMs);
+        assertTrue(new TimerRepository(store, clock).getState().blockedDuringNap);
+    }
+
+    @Test
+    public void missedRecordingFreezesAtActualBoundaryAndSurvivesReopen() {
+        FakeClock clock = new FakeClock();
+        MemStore store = new MemStore();
+        TimerRepository repo = new TimerRepository(store, clock);
+        long wake = clock.wall;
+        repo.startCycle("missed", wake - 8 * 3_600_000L, wake);
+        clock.advance(TimerMath.DAY_MS - 1);
+        assertEquals("running", repo.getState().status);
+        clock.advance(1);
+        assertEquals("ended", repo.getState().status);
+        clock.advance(64 * 3_600_000L);
+        TimerRepository reopened = new TimerRepository(store, clock);
+        assertEquals(TimerMath.DAY_MS, TimerMath.awakeMs(reopened.getState(), clock.wall));
+        assertEquals(wake + TimerMath.DAY_MS, reopened.getState().segments.get(0).endAtMs);
+        try {
+            reopened.restartSession();
+            org.junit.Assert.fail("review must prevent restart");
+        } catch (IllegalStateException expected) { }
+    }
+
+    @Test
     public void startCycleCreatesRunningSessionAndTarget() {
         FakeClock clock = new FakeClock();
         TimerRepository repo = new TimerRepository(new MemStore(), clock);
@@ -232,7 +347,7 @@ public class TimerRepositoryTest {
 
     @Test
     public void missingCategoryDefaultsButCustomCategorySurvives() {
-        TimerState old = TimerState.fromJson("{\"segments\":[{\"id\":\"a\",\"note\":\"午睡补觉\"},"
+        TimerState old = TimerState.fromJson("{\"status\":\"ended\",\"cycleId\":\"legacy\",\"sessionId\":\"s\",\"sleepAtMs\":1000,\"wakeAtMs\":2000,\"segments\":[{\"id\":\"a\",\"note\":\"午睡补觉\"},"
                 + "{\"id\":\"b\",\"category\":\"other\"}]}");
         assertNotNull(old);
         assertEquals(TimerState.CATEGORY_UNCLASSIFIED, old.segments.get(0).category);
@@ -650,6 +765,374 @@ public class TimerRepositoryTest {
         String before = repo.getState().toJson(); store.failWrites = true;
         expectFailure(() -> repo.splitSegment("c", expected.id, expected, new long[]{start + 60_000L}, new String[]{"daily", "cat-study"}, new String[]{"", ""}));
         assertEquals(before, repo.getState().toJson()); assertEquals(before, store.get("timer_state_v1", ""));
+    }
+
+    @Test
+    public void clockJumpFollowedByEditDoesNotMoveActualReviewBoundary() {
+        for (long jump : new long[]{12 * 3_600_000L, -12 * 3_600_000L}) {
+            FakeClock clock = new FakeClock(); MemStore store = new MemStore();
+            TimerRepository repo = new TimerRepository(store, clock);
+            long wake = clock.wall;
+            repo.startCycle("clock", wake - 8 * 3_600_000L, wake);
+            clock.advance(3_600_000L);
+            clock.wall += jump;
+            repo.setNote(repo.getState().openSegment().id, "actual fact");
+            clock.advance(23 * 3_600_000L - 1);
+            TimerRepository reopened = new TimerRepository(store, clock);
+            assertEquals("running", reopened.getState().status);
+            clock.advance(1);
+            TimerState blocked = reopened.getState();
+            assertEquals("needs-review", blocked.lifecycle);
+            assertEquals(wake + TimerMath.DAY_MS, blocked.blockedAtMs);
+            assertEquals("actual fact", blocked.segments.get(0).note);
+            assertEquals(TimerMath.DAY_MS, TimerMath.awakeMs(blocked, clock.wall));
+        }
+    }
+
+    @Test
+    public void captureAndNativeMathUseElapsedTimeThroughWallJump() {
+        FakeClock clock = new FakeClock(); MemStore store = new MemStore();
+        TimerRepository repo = new TimerRepository(store, clock);
+        long wake = clock.wall;
+        repo.startCycle("c", wake - 8 * 3_600_000L, wake);
+        clock.advance(3_600_000L);
+        repo.startNap();
+        String before = store.get("timer_state_v1", "");
+        clock.advance(30 * 60_000L);
+        clock.wall += TimerMath.DAY_MS;
+        TimerRepository.Capture capture = repo.captureBackupState();
+        assertEquals(before, store.get("timer_state_v1", ""));
+        assertTrue(capture.state.clockAnomaly);
+        assertEquals("running", capture.state.status);
+        assertEquals(wake + 90 * 60_000L, capture.capturedAtMs);
+        assertEquals(3_600_000L, TimerMath.awakeMs(capture.state, capture.capturedAtMs));
+        assertEquals(30 * 60_000L, TimerMath.napMs(capture.state, capture.capturedAtMs));
+        assertEquals(30 * 60_000L, TimerMath.napMs(repo.getState(), clock.wall));
+    }
+
+    @Test
+    public void constructorRepairsWithoutErasingRegressedClockEvidence() {
+        FakeClock clock = new FakeClock(); MemStore store = new MemStore();
+        TimerRepository repo = new TimerRepository(store, clock);
+        long wake = clock.wall - 60_000L;
+        TimerState legacy = repo.startCycle("c", wake - 8 * 3_600_000L, wake);
+        legacy.openSegment().startAtMs = clock.wall;
+        legacy.openSegment().startMonoMs = clock.mono;
+        store.put("timer_state_v1", legacy.toJson());
+        clock.mono -= 1_000L;
+        clock.wall += 3_600_000L;
+        TimerState blocked = new TimerRepository(store, clock).getState();
+        assertEquals("needs-review", blocked.lifecycle);
+        assertEquals(wake + 60_000L, blocked.blockedAtMs);
+        assertEquals("clock-uncertain", blocked.unknownIntervals.optJSONObject(0).optString("reason"));
+        assertTrue(blocked.clockAnomaly);
+    }
+
+    @Test
+    public void rebootMetadataWriteMustNotReuseOldOpenMono() {
+        FakeClock clock = new FakeClock(); MemStore store = new MemStore();
+        TimerRepository repo = new TimerRepository(store, clock);
+        long wake = clock.wall;
+        repo.startCycle("c", wake - 8 * 3_600_000L, wake);
+        clock.wall += 14 * 3_600_000L;
+        clock.mono = 13 * 3_600_000L;
+        clock.boot = "boot-2";
+        repo = new TimerRepository(store, clock);
+        TimerState edited = repo.setNote(repo.getState().openSegment().id, "reboot edit");
+        assertEquals("boot-2", edited.bootId);
+        assertEquals(0L, edited.openSegment().startMonoMs);
+        clock.advance(60_000L);
+        assertEquals(wake + 14 * 3_600_000L + 60_000L, repo.lap("", "app").segments.get(0).endAtMs);
+    }
+
+    @Test
+    public void replacementRejectsOverlappingUnknownFactsAndInvalidLifecycleAtomically() throws Exception {
+        FakeClock clock = new FakeClock(); MemStore store = new MemStore();
+        TimerRepository repo = new TimerRepository(store, clock);
+        long wake = clock.wall - 3_600_000L;
+        TimerState current = repo.startCycle("c", wake - 8 * 3_600_000L, wake);
+        String before = current.toJson();
+        for (int kind = 0; kind < 7; kind++) {
+            TimerState candidate = TimerState.fromJson(before);
+            candidate.openSegment().startAtMs = wake + 60_000L;
+            if (kind == 0) candidate.unknownIntervals.put(gap("u", wake, wake + 120_000L));
+            if (kind == 1) {
+                candidate.unknownIntervals.put(gap("u", wake, wake + 50_000L));
+                candidate.unknownIntervals.put(gap("v", wake + 10_000L, wake + 60_000L));
+            }
+            if (kind == 2) candidate.unknownIntervals.put(gap("u", clock.wall + 1, clock.wall + 2));
+            if (kind == 3) candidate.unknownIntervals.put(gap("u", wake, null));
+            if (kind == 4) candidate.lifecycle = "closed";
+            if (kind == 5) {
+                candidate.unknownIntervals.put(gap("u", wake, wake + 30_000L));
+                candidate.unknownIntervals.put(gap("u", wake + 30_000L, wake + 60_000L));
+            }
+            if (kind == 6) {
+                candidate = new TimerState();
+                candidate.unknownIntervals.put(gap("u", wake, null));
+            }
+            final String payload = candidate.toJson();
+            expectFailure(() -> repo.replaceStateIfUnchanged(current.revision, payload, "op"));
+            assertEquals(before, store.get("timer_state_v1", ""));
+        }
+    }
+
+    private static org.json.JSONObject gap(String id, long start, Long end) throws Exception {
+        return new org.json.JSONObject().put("id", id).put("cycleId", "c")
+                .put("startAtMs", start).put("endAtMs", end == null ? org.json.JSONObject.NULL : end)
+                .put("reason", "migration-gap");
+    }
+
+    @Test
+    public void confirmingEarlierClosedUnknownDoesNotResumeUnrelatedFrozenNap() throws Exception {
+        FakeClock clock = new FakeClock();
+        TimerRepository repo = new TimerRepository(new MemStore(), clock);
+        long wake = clock.wall - 3_600_000L;
+        TimerState state = repo.startCycle("c", wake - 8 * 3_600_000L, wake);
+        TimerState candidate = TimerState.fromJson(state.toJson());
+        candidate.openSegment().startAtMs = wake + 60_000L;
+        candidate.openSegment().category = "sleep";
+        candidate.unknownIntervals.put(gap("u", wake, wake + 60_000L));
+        repo.replaceStateIfUnchanged(state.revision, candidate.toJson(), "op");
+        repo.finishMaintenance("op");
+        clock.advance(TimerMath.DAY_MS);
+        TimerState blocked = repo.getState();
+        assertTrue(blocked.blockedDuringNap);
+        TimerState confirmed = repo.confirmAwake(wake, wake + 60_000L, blocked.revision);
+        assertEquals("needs-review", confirmed.lifecycle);
+        assertTrue(confirmed.blockedDuringNap);
+        assertNull(confirmed.openSegment());
+        assertEquals(1, confirmed.unknownIntervals.length());
+        assertTrue(confirmed.unknownIntervals.getJSONObject(0).isNull("endAtMs"));
+    }
+
+    @Test
+    public void pausedClockJumpCannotRestartAtJumpedWallTime() {
+        FakeClock clock = new FakeClock();
+        TimerRepository repo = new TimerRepository(new MemStore(), clock);
+        long wake = clock.wall;
+        repo.startCycle("c", wake - 8 * 3_600_000L, wake);
+        clock.advance(3_600_000L);
+        repo.endSession();
+        clock.advance(3_600_000L);
+        clock.wall += TimerMath.DAY_MS;
+        TimerState restarted = repo.restartSession();
+        assertEquals(wake + 2 * 3_600_000L, restarted.openSegment().startAtMs);
+        assertEquals(wake + TimerMath.DAY_MS, restarted.limitAtMs);
+        clock.advance(22 * 3_600_000L);
+        assertEquals(wake + TimerMath.DAY_MS, repo.getState().blockedAtMs);
+    }
+
+    @Test
+    public void rejectedReplacementCannotGrantExtraUnconfirmedTime() {
+        FakeClock clock = new FakeClock();
+        MemStore store = new MemStore();
+        TimerRepository repo = new TimerRepository(store, clock);
+        long wake = clock.wall;
+        TimerState current = repo.startCycle("c", wake - 8 * 3_600_000L, wake);
+        TimerState candidate = TimerState.fromJson(current.toJson());
+        candidate.limitAtMs = wake + 2 * TimerMath.DAY_MS;
+        String before = current.toJson();
+        expectFailure(() -> repo.replaceStateIfUnchanged(current.revision, candidate.toJson(), "op"));
+        assertEquals(before, store.get("timer_state_v1", ""));
+    }
+
+    @Test
+    public void partialConfirmationRetainsAllUnconfirmedTimeAndResetsLimitOnce() throws Exception {
+        FakeClock clock = new FakeClock(); MemStore store = new MemStore();
+        TimerRepository repo = new TimerRepository(store, clock);
+        long wake = clock.wall;
+        repo.startCycle("c", wake - 8 * 3_600_000L, wake);
+        clock.advance(28 * 3_600_000L);
+        TimerState blocked = repo.getState();
+        long start = wake + 24 * 3_600_000L;
+        TimerState resumed = repo.confirmAwake(start + 3_600_000L, start + 2 * 3_600_000L, blocked.revision);
+        assertEquals("running", resumed.status);
+        assertEquals(clock.wall + 12 * 3_600_000L, resumed.limitAtMs);
+        assertEquals(2, resumed.unknownIntervals.length());
+        assertEquals(3 * 3_600_000L, TimerMath.unknownMs(resumed, clock.wall));
+        assertEquals(25 * 3_600_000L, TimerMath.awakeMs(resumed, clock.wall));
+        assertEquals(resumed.limitAtMs, new TimerRepository(store, clock).getState().limitAtMs);
+        clock.advance(12 * 3_600_000L);
+        TimerState blockedAgain = repo.getState();
+        assertEquals(wake + 40 * 3_600_000L, blockedAgain.blockedAtMs);
+        assertEquals(3, blockedAgain.unknownIntervals.length());
+    }
+
+    @Test
+    public void maintenanceReleaseDoesNotResetClockEvidence() {
+        FakeClock clock = new FakeClock(); MemStore store = new MemStore();
+        TimerRepository repo = new TimerRepository(store, clock);
+        long wake = clock.wall;
+        TimerState candidate = repo.startCycle("c", wake - 8 * 3_600_000L, wake);
+        repo.replaceStateIfUnchanged(candidate.revision, candidate.toJson(), "op");
+        clock.advance(3_600_000L);
+        clock.wall += TimerMath.DAY_MS;
+        repo.finishMaintenance("op");
+        TimerState active = repo.getState();
+        assertEquals("running", active.status);
+        assertTrue(active.clockAnomaly);
+        assertEquals(3_600_000L, TimerMath.awakeMs(active, clock.wall));
+        clock.boot = "boot-2";
+        clock.mono = 1_000L;
+        TimerState blocked = new TimerRepository(store, clock).getState();
+        assertEquals("needs-review", blocked.lifecycle);
+        assertEquals(wake + 3_600_000L, blocked.blockedAtMs);
+        assertEquals("clock-uncertain", blocked.unknownIntervals.optJSONObject(0).optString("reason"));
+    }
+
+    @Test
+    public void overlappingLegacyNapAndUnknownAreNotDoubleSubtractedFromAwake() throws Exception {
+        TimerState s = new TimerState();
+        s.wakeAtMs = 10_000L;
+        TimerState.Segment nap = new TimerState.Segment();
+        nap.category = "sleep";
+        nap.startAtMs = 12_000L;
+        nap.endAtMs = 16_000L;
+        s.segments.add(nap);
+        s.unknownIntervals.put(gap("u", 14_000L, 18_000L));
+        assertEquals(4_000L, TimerMath.awakeMs(s, 20_000L));
+    }
+
+    @Test
+    public void legacyClosedFactsBeyondLimitDoNotMakeInterveningGapAwake() {
+        FakeClock clock = new FakeClock(); MemStore store = new MemStore();
+        TimerRepository repo = new TimerRepository(store, clock);
+        long wake = clock.wall;
+        TimerState legacy = repo.startCycle("c", wake - 8 * 3_600_000L, wake);
+        legacy.status = TimerState.STATUS_ENDED;
+        legacy.segments.get(0).endAtMs = wake + 23 * 3_600_000L;
+        TimerState.Segment fact = new TimerState.Segment();
+        fact.id = "later-fact";
+        fact.startAtMs = wake + 26 * 3_600_000L;
+        fact.endAtMs = wake + 27 * 3_600_000L;
+        fact.note = "recorded afterwards";
+        legacy.segments.add(fact);
+        store.put("timer_state_v1", legacy.toJson());
+        clock.advance(30 * 3_600_000L);
+        TimerState blocked = new TimerRepository(store, clock).getState();
+        assertEquals(wake + 27 * 3_600_000L, blocked.blockedAtMs);
+        assertEquals("recorded afterwards", blocked.segments.get(1).note);
+        assertEquals(5 * 3_600_000L, TimerMath.unknownMs(blocked, clock.wall));
+        assertEquals(25 * 3_600_000L, TimerMath.awakeMs(blocked, clock.wall));
+    }
+
+    @Test
+    public void ordinaryCommandCannotCommitPastBoundaryCrossedAfterItsInitialCheck() {
+        FakeClock clock = new FakeClock(); MemStore store = new MemStore();
+        final boolean[] advanceOnNextRead = {false};
+        TimerRepository.Clock crossingClock = new TimerRepository.Clock() {
+            public long wallMs() { return clock.wall; }
+            public long monoMs() {
+                long mono = clock.mono;
+                if (advanceOnNextRead[0]) { clock.advance(1L); advanceOnNextRead[0] = false; }
+                return mono;
+            }
+            public String bootId() { return clock.boot; }
+        };
+        TimerRepository repo = new TimerRepository(store, crossingClock);
+        long wake = clock.wall;
+        repo.startCycle("c", wake - 8 * 3_600_000L, wake);
+        clock.advance(TimerMath.DAY_MS - 1);
+        advanceOnNextRead[0] = true;
+        expectFailure(() -> repo.lap("too late", "notification"));
+        TimerState blocked = repo.getState();
+        assertEquals("needs-review", blocked.lifecycle);
+        assertEquals(wake + TimerMath.DAY_MS, blocked.blockedAtMs);
+        assertEquals("", blocked.segments.get(0).note);
+    }
+
+    @Test
+    public void replacementDoesNotDiscardHistoricalClockFlag() {
+        FakeClock clock = new FakeClock();
+        TimerRepository repo = new TimerRepository(new MemStore(), clock);
+        TimerState candidate = TimerState.fromJson(repo.startCycle("c", clock.wall - 8 * 3_600_000L, clock.wall).toJson());
+        candidate.clockAnomaly = true;
+        candidate.bootId = "old-device";
+        candidate.openSegment().startMonoMs = 1L;
+        TimerState replaced = repo.replaceStateIfUnchanged(candidate.revision, candidate.toJson(), "op");
+        assertTrue(replaced.clockAnomaly);
+        assertEquals(clock.boot, replaced.bootId);
+        assertEquals(clock.mono, replaced.openSegment().startMonoMs);
+    }
+
+    @Test
+    public void rolloverCandidateFromFrozenCycleKeepsMorningLapAndReanchorsTimer() {
+        FakeClock clock = new FakeClock(); MemStore store = new MemStore();
+        TimerRepository repo = new TimerRepository(store, clock);
+        long oldWake = clock.wall;
+        long hour = 3_600_000L;
+        repo.startCycle("old", oldWake - 8 * hour, oldWake);
+        clock.advance(25 * hour);
+        TimerState frozen = repo.getState();
+        assertEquals("needs-review", frozen.lifecycle);
+        assertEquals(oldWake + 24 * hour, frozen.segments.get(0).endAtMs);
+        TimerState next = new TimerState();
+        next.cycleId = "next";
+        next.sleepAtMs = oldWake + 17 * hour;
+        next.wakeAtMs = oldWake + 24 * hour;
+        next.targetAtMs = TimerMath.targetAt(next.sleepAtMs);
+        next.limitAtMs = next.wakeAtMs + TimerMath.DAY_MS;
+        next.status = TimerState.STATUS_RUNNING;
+        next.sessionId = "new-session";
+        next.sessionStartedAtMs = next.wakeAtMs;
+        TimerState.Segment lap = new TimerState.Segment();
+        lap.id = "morning-lap";
+        lap.startAtMs = next.wakeAtMs;
+        lap.endAtMs = next.wakeAtMs + 25 * 60_000L;
+        lap.note = "morning fact";
+        next.segments.add(lap);
+        TimerState.Segment tail = new TimerState.Segment();
+        tail.id = "tail";
+        tail.startAtMs = lap.endAtMs;
+        next.segments.add(tail);
+        repo.replaceStateIfUnchanged(frozen.revision, next.toJson(), "next-day");
+        expectFailure(() -> repo.lap("blocked during maintenance", "notification"));
+        repo.finishMaintenance("next-day");
+        TimerRepository reopened = new TimerRepository(store, clock);
+        assertEquals("morning fact", reopened.getState().segments.get(0).note);
+        assertEquals(7 * hour, TimerMath.totalSleepMs(reopened.getState(), clock.wall));
+        clock.advance(60_000L);
+        TimerState lapped = reopened.lap("ongoing", "notification");
+        assertEquals(clock.wall, lapped.segments.get(1).endAtMs);
+        assertEquals(61 * 60_000L, TimerMath.awakeMs(lapped, clock.wall));
+    }
+
+    @Test
+    public void pauseIsUnknownAndLocalBackfillSurvivesNotificationAndRestart() throws Exception {
+        FakeClock clock = new FakeClock(); MemStore store = new MemStore();
+        TimerRepository repo = new TimerRepository(store, clock);
+        long wake = clock.wall, hour = 3_600_000L;
+        repo.startCycle("c", wake - 8 * hour, wake);
+        clock.advance(hour);
+        repo.endSession();
+        clock.advance(3 * hour);
+        TimerState pause = repo.getState();
+        assertEquals(hour, TimerMath.awakeMs(pause, clock.wall));
+        TimerState next = TimerState.fromJson(pause.toJson());
+        next.unknownIntervals.put(gap("a", wake + hour, wake + 2 * hour));
+        next.unknownIntervals.put(gap("b", wake + 3 * hour, clock.wall));
+        TimerState.Segment added = new TimerState.Segment();
+        added.id = "manual"; added.startAtMs = wake + 2 * hour; added.endAtMs = wake + 3 * hour;
+        added.note = "after lunch"; added.backfilled = true; added.origin = "explicit"; added.confirmation = "confirmed";
+        next.segments.add(added);
+        TimerState.Segment tail = new TimerState.Segment();
+        tail.id = "tail"; tail.startAtMs = clock.wall;
+        next.segments.add(tail); next.status = "running"; next.sessionStartedAtMs = clock.wall;
+        repo.replaceStateIfUnchanged(pause.revision, next.toJson(), "local");
+        expectFailure(() -> repo.lap("during", "notification"));
+        repo.finishMaintenance("local");
+        TimerRepository reopened = new TimerRepository(store, clock);
+        clock.advance(hour);
+        TimerState after = reopened.lap("after", "notification");
+        assertTrue(after.segments.get(1).backfilled);
+        assertEquals("after lunch", after.segments.get(1).note);
+        assertEquals("tail", after.segments.get(2).id);
+        assertEquals(3 * hour, TimerMath.awakeMs(after, clock.wall));
+        expectFailure(() -> reopened.replaceStateIfUnchanged(pause.revision, next.toJson(), "retry"));
+        clock.advance(19 * hour);
+        assertEquals("needs-review", reopened.getState().lifecycle);
+        assertEquals(wake + TimerMath.DAY_MS, reopened.getState().limitAtMs);
     }
 
     @Test

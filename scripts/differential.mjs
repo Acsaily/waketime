@@ -15,7 +15,7 @@ const N = Date.parse('2026-11-12T12:00:00+08:00');
 const zones = ['Asia/Shanghai', 'UTC', 'America/New_York'];
 
 // Never emit child stderr, input filenames, values, dynamic keys, or private IDs.
-function execute(side, dataText, timeZone, nowMs) {
+function execute(side, dataText, timeZone, nowMs, mainContracts = false) {
   const local = JSON.parse(V3);
   local.cycles = [local.cycles[3], local.cycles[1]]; // protected open cycle and unmatched cycle
   local.cycles[0].session.segments[0].note = '本机保护记录';
@@ -27,6 +27,7 @@ function execute(side, dataText, timeZone, nowMs) {
       cwd: root,
       env: { ...process.env, TZ: timeZone },
       input: JSON.stringify({
+        mainContracts,
         dataText,
         timeZone,
         nowMs,
@@ -48,13 +49,331 @@ function execute(side, dataText, timeZone, nowMs) {
 }
 
 const fields = new Set(
-  'parsed backupResult summaries summary history days dayTotals weeks months recordMonths periods period parents children drill percent parentBuckets childBuckets trend trendSummary trendWindow exports json txt pdfBlocks conflicts restores operations accepted result error cycles settings categories session segments id seq startAtMs endAtMs note category source splitFromId name archived color parentId timeZone sleepAtMs wakeAtMs sleepDurationMs awakeBudgetMs targetAtMs sleepMetrics screenshotPath closedAtMs flags createdAtMs updatedAtMs score reportedTotalMs status startedAtMs notificationsEnabled quickNotes hapticsEnabled soundEnabled schemaVersion appVersion exportedAtMs cycleSummaries categorySummaries durationMs parentName categoryMs napMs totalSleepMs awakeMs mainSleepMs workMs dailyMs unclassifiedMs driftMs durationDeltaMs totals totalMs previousTotals previousTotalMs kind text right'.split(
+  'parsed backupResult summaries summary history days dayTotals weeks months recordMonths periods period parents children drill percent parentBuckets childBuckets trend trendSummary trendWindow exports json txt pdfBlocks conflicts restores operations accepted result error cycles settings categories session segments id seq startAtMs endAtMs note category source splitFromId name archived color parentId timeZone sleepAtMs wakeAtMs sleepDurationMs awakeBudgetMs targetAtMs sleepMetrics screenshotPath closedAtMs flags createdAtMs updatedAtMs score reportedTotalMs status startedAtMs notificationsEnabled quickNotes hapticsEnabled soundEnabled schemaVersion appVersion exportedAtMs cycleSummaries categorySummaries durationMs parentName categoryMs napMs totalSleepMs awakeMs mainSleepMs workMs dailyMs unclassifiedMs driftMs durationDeltaMs totals totalMs previousTotals previousTotalMs kind text right avgSleepMinutes avgWakeMinutes avgSleepMs avgMainSleepMs avgAwakeMs sleepSamples mainSleepSamples awakeSamples timeSamples'.split(
     ' ',
   ),
 );
+// Only these approved Q25–34 fields are changed on the old output. All other
+// fields, including every segment, raw category, note and export line, compare normally.
+function expectedStatisticsV2(old, asOf, zone) {
+  const clock = new Intl.DateTimeFormat('en-GB', {
+    timeZone: zone,
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  });
+  const minutes = (ms) => {
+    const [h, m] = clock.format(ms).split(':').map(Number);
+    return h * 60 + m;
+  };
+  const r = structuredClone(old);
+  const facts = new Map(
+    old.parsed.cycles.map((c, i) => [c.id, { c, s: old.summaries[i].summary }]),
+  );
+  const H = 3_600_000;
+  const mean = (xs) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
+  const valid = (c) =>
+    c.wakeAtMs <= asOf && c.wakeAtMs - c.sleepAtMs >= H && c.wakeAtMs - c.sleepAtMs <= 24 * H;
+  const closed = (c) => c.closedAtMs !== null && c.closedAtMs <= asOf;
+  const eligibility = ({ c, s }) => ({
+    mainSleepMs: valid(c) ? s.mainSleepMs : null,
+    totalSleepMs: valid(c) && closed(c) ? s.totalSleepMs : null,
+    awakeMs: closed(c) ? s.awakeMs : null,
+  });
+  function updateDay(day) {
+    day.validTimes = valid(day.primary);
+    day.completeSleep = day.cycles.every((c) => valid(c) && closed(c));
+    day.completeAwake = day.cycles.every(closed);
+  }
+  const dayMap = new Map(r.history.days);
+  for (const day of dayMap.values()) updateDay(day);
+  for (const day of dayMap.values()) {
+    const next = new Date(day.dateMs);
+    next.setDate(next.getDate() + 1);
+    const other = [...dayMap.values()].find((d) => d.dateMs === next.getTime());
+    if (!day.validTimes || (other && !other.validTimes)) day.driftMs = null;
+  }
+  const updateNestedDay = (day) => {
+    const expected = dayMap.get(day.dateKey);
+    for (const k of ['validTimes', 'completeSleep', 'completeAwake', 'driftMs'])
+      day[k] = expected[k];
+  };
+  for (const [, d] of r.history.dayTotals) d.unknownMs = 0;
+  for (const w of r.history.weeks) {
+    const ds = w.week.days.filter(Boolean);
+    ds.forEach(updateNestedDay);
+    const sleep = ds.filter((d) => d.completeSleep);
+    const timed = ds.filter((d) => d.validTimes);
+    w.sleepSamples = sleep.length;
+    w.timeSamples = timed.length;
+    w.avgSleepMs = mean(sleep.map((d) => d.totalSleepMs));
+    w.avgBedMinutes = mean(timed.map((d) => d.bedMinutes));
+    w.avgWakeMinutes = mean(timed.map((d) => d.wakeMinutes));
+    w.minBedMinutes = timed.length ? Math.min(...timed.map((d) => d.bedMinutes)) : null;
+    w.maxBedMinutes = timed.length ? Math.max(...timed.map((d) => d.bedMinutes)) : null;
+    w.spreadMinutes = timed.length ? w.maxBedMinutes - w.minBedMinutes : null;
+    w.latest = timed.reduce(
+      (best, d) => (!best || d.bedMinutes > best.bedMinutes ? d : best),
+      null,
+    );
+    w.drifts = w.drifts.filter((d) => dayMap.get(d.dateKey).driftMs !== null);
+    w.avgAbsDriftMs = mean(w.drifts.map((d) => Math.abs(d.driftMs)));
+    w.maxDrift = w.drifts.reduce(
+      (best, d) => (!best || Math.abs(d.driftMs) > Math.abs(best.driftMs) ? d : best),
+      null,
+    );
+  }
+  for (const [, m] of r.history.months) {
+    m.cells.forEach((c) => {
+      if (c?.day) updateNestedDay(c.day);
+    });
+    m.recorded.forEach(updateNestedDay);
+    const sleep = m.recorded.filter((d) => d.completeSleep),
+      timed = m.recorded.filter((d) => d.validTimes);
+    m.sleepSamples = sleep.length;
+    m.timeSamples = timed.length;
+    m.avgSleepMs = mean(sleep.map((d) => d.totalSleepMs));
+    m.avgBedMinutes = mean(timed.map((d) => d.bedMinutes));
+  }
+  for (const [, p] of r.periods) {
+    p.period.unknownMs = 0;
+    p.period.completeness = p.period.totalMs + p.period.sleepMs > 0 ? 1 : null;
+  }
+  const ordered = r.trend.map((t) => facts.get(t.id));
+  r.trend.forEach((t, i) => {
+    t.metricEligibility = eligibility(ordered[i]);
+    if (!valid(ordered[i].c) || (ordered[i + 1] && !valid(ordered[i + 1].c))) t.driftMs = null;
+  });
+  const updateTrend = (t) => {
+    const e = r.trend.find((d) => d.id === t.id);
+    t.metricEligibility = e.metricEligibility;
+    t.driftMs = e.driftMs;
+  };
+  r.trendWindow.filter(Boolean).forEach(updateTrend);
+  r.exports.json.trend.forEach(updateTrend);
+  const s = r.trendSummary;
+  const main = ordered.filter((f) => valid(f.c)),
+    sleep = main.filter((f) => closed(f.c)),
+    awake = ordered.filter((f) => closed(f.c));
+  s.mainSleepSamples = main.length;
+  s.timeSamples = main.length;
+  s.sleepSamples = sleep.length;
+  s.awakeSamples = awake.length;
+  s.avgMainSleepMs = mean(main.map((f) => f.s.mainSleepMs));
+  s.avgSleepMs = mean(sleep.map((f) => f.s.totalSleepMs));
+  s.avgAwakeMs = mean(awake.map((f) => f.s.awakeMs));
+  s.avgSleepMinutes = mean(
+    main.map(({ c }) => {
+      const m = minutes(c.sleepAtMs);
+      return m + (m < 720 ? 1440 : 0);
+    }),
+  );
+  s.avgWakeMinutes = mean(main.map(({ c }) => minutes(c.wakeAtMs)));
+  const drifts = r.trend.flatMap((t) => (t.driftMs === null ? [] : [t.driftMs]));
+  s.totalOverrunMs = drifts.reduce((n, d) => n + Math.max(0, d), 0);
+  s.totalShrinkMs = drifts.reduce((n, d) => n + Math.min(0, d), 0);
+  s.overrunStreak = 0;
+  s.shrinkStreak = 0;
+  for (const d of drifts.toReversed()) {
+    if (d > 0 && !s.shrinkStreak) s.overrunStreak++;
+    else if (d < 0 && !s.overrunStreak) s.shrinkStreak++;
+    else break;
+  }
+  r.exports.json.trendSummary = structuredClone(s);
+  const human = (ms) => {
+    const n = Math.floor(Math.abs(ms) / 60000),
+      h = Math.floor(n / 60),
+      m = n % 60;
+    return h ? `${h}h${m ? `${m}m` : ''}` : `${m}m`;
+  };
+  const signed = (ms) => {
+    const n = Math.round(Math.abs(ms) / 60000),
+      h = Math.floor(n / 60),
+      m = n % 60;
+    return `${ms > 0 ? '+' : ms < 0 ? '-' : ''}${h ? `${h}h${m ? `${m}m` : ''}` : `${m}m`}`;
+  };
+  const suffix = `${s.avgSleepMs === null ? '—' : human(s.avgSleepMs)}（${s.sleepSamples} 个有效样本）`;
+  for (let i = 0; i < r.exports.json.cycleSummaries.length; i++) {
+    const e = r.exports.json.cycleSummaries[i],
+      { c, s: sum } = facts.get(e.cycleId);
+    const end = Math.min(asOf, c.closedAtMs ?? asOf),
+      post = Math.max(0, end - c.wakeAtMs);
+    // Legacy fixtures have no explicit origin field. Use union length of observed segment facts.
+    const spans = (c.session?.segments ?? [])
+      .map((seg) => [
+        Math.max(c.wakeAtMs, seg.startAtMs),
+        Math.min(end, seg.endAtMs || end),
+        seg.id === `${c.id}:wake-gap`,
+      ])
+      .filter(([a, b]) => b > a)
+      .sort((a, b) => a[0] - b[0]);
+    let legacyMs = 0,
+      systemGapMs = 0,
+      cursor = c.wakeAtMs;
+    for (const [a, b, systemGap] of spans) {
+      const duration = Math.max(0, b - Math.max(cursor, a));
+      if (systemGap) systemGapMs += duration;
+      else legacyMs += duration;
+      cursor = Math.max(cursor, b);
+    }
+    const knownMs = sum.totalSleepMs + sum.awakeMs,
+      completeness = knownMs > 0 ? 1 : null;
+    Object.assign(e, {
+      knownMs,
+      completeness,
+      complete: closed(c),
+      mainSleepSource: c.source,
+      attribution: {
+        legacyMs,
+        explicitMs: 0,
+        inferredMs: post - legacyMs - systemGapMs,
+        systemGapMs,
+      },
+    });
+    const source = `归属完整度：${completeness === null ? '—' : '100%'}；主睡眠来源 ${c.source}；起床后来源：旧记录 ${human(legacyMs)}、明确 0m、推定 ${human(post - legacyMs - systemGapMs)}、系统补齐 ${human(systemGapMs)}。完整度仅表示时间归属；未结束或待确认周期的总睡眠为已知值。`;
+    const t = r.trend.find((t) => t.id === c.id);
+    let text = r.exports.txt[i];
+    text = text.replace('\n\n== 波动与超时 ==', `\n${source}\n\n== 波动与超时 ==`);
+    text = text.replace(
+      /^累计：超时 .*$/m,
+      `累计：超时 ${signed(s.totalOverrunMs)} / 提前 ${signed(s.totalShrinkMs)} / 平均睡眠 ${suffix}`,
+    );
+    if (t.driftMs === null)
+      text = text.replace(
+        /^相对参考截止：(?!还没有下一个周期).*$/m,
+        '相对参考截止：还没有下一个周期，无法计算（等下一次录入后自动补上）',
+      );
+    r.exports.txt[i] = text;
+    const blocks = r.exports.pdfBlocks[i];
+    const idx = blocks.findIndex((b) => b.kind === 'h2' && b.text === '波动与超时');
+    blocks.splice(idx, 0, { kind: 'para', text: source });
+    const metric = blocks.find((b) => b.text?.startsWith('累计：超时 '));
+    metric.text = `累计：超时 ${signed(s.totalOverrunMs)}，提前 ${signed(s.totalShrinkMs)}，平均睡眠 ${suffix}`;
+    if (t.driftMs === null) {
+      const j = blocks.findIndex((b) => b.kind === 'row' && b.text?.startsWith('相对参考截止'));
+      if (j >= 0) blocks[j] = { kind: 'para', text: '相对参考截止：还没有下一个周期，无法计算' };
+    }
+  }
+  if (r.prContracts) {
+    const p = r.prContracts;
+    const dateFmt = new Intl.DateTimeFormat('en-CA', {
+      timeZone: zone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    });
+    const date = (ms) => dateFmt.format(ms);
+    const increment = (k) => {
+      let d = new Date(k + 'T00:00:00Z');
+      d.setUTCDate(d.getUTCDate() + 1);
+      return d.toISOString().slice(0, 10);
+    };
+    const midnight = (k) => {
+      let t = Date.parse(k + 'T00:00:00Z');
+      for (let j = 0; j < 2; j++) {
+        const delta =
+          (Date.parse(date(t) + 'T00:00:00Z') - Date.parse(k + 'T00:00:00Z')) / 60000 + minutes(t);
+        t -= delta * 60000;
+      }
+      return t;
+    };
+    const all = old.parsed.cycles,
+      first = date(Math.min(...all.map((c) => c.wakeAtMs))),
+      last = date(Math.max(...all.map((c) => c.wakeAtMs)));
+    function preview(expected, start, end) {
+      const dailyCoverage = [];
+      for (let k = start; k <= end; k = increment(k)) {
+        const from = midnight(k),
+          to = Math.min(midnight(increment(k)), asOf);
+        const ids = all.filter((c) => date(c.wakeAtMs) === k).map((c) => c.id);
+        const covered = all.some(
+          (c) => c.sleepAtMs < to && Math.min(c.closedAtMs ?? asOf, asOf) > from,
+        );
+        dailyCoverage.push({
+          dateKey: k,
+          status:
+            k > date(asOf)
+              ? 'future'
+              : k < first
+                ? 'not-started'
+                : ids.length
+                  ? 'recorded'
+                  : k === date(asOf)
+                    ? 'today-entry'
+                    : 'missing',
+          covered,
+          unknownMs: 0,
+          cycleIds: ids,
+        });
+      }
+      const missingDays = dailyCoverage.filter((d) => d.status === 'missing').length;
+      Object.assign(expected, {
+        dailyCoverage,
+        missingDays,
+        unknownMs: 0,
+        completeness: expected.totalSleepMs + expected.awakeMs > 0 ? 1 : null,
+        sleepSamples: expected.cycles.filter((c) => valid(c) && closed(c)).length,
+        hasInformation: expected.cycles.length > 0 || missingDays > 0,
+      });
+    }
+    preview(p.preview, first, last);
+    preview(p.exact, first, first);
+    preview(p.missing, '2000-01-01', '2000-01-01');
+    const coverage = `日期覆盖：${p.preview.missingDays} 天待补录或部分记录；周期内待确认 0m；周期归属完整度 100%；总睡眠有效样本 ${p.preview.sleepSamples} 个。`;
+    const gaps = p.preview.dailyCoverage
+      .filter((d) => d.status === 'missing')
+      .map((d) => `${d.dateKey} 待补录${d.covered ? '；有跨日已知记录' : ''}`);
+    const [txt, json, pdf] = p.files;
+    const paragraphs = txt.text.split('\n\n');
+    // Preserve the independently rendered range header; only replace the
+    // independently verified per-cycle sections and append the coverage note.
+    txt.text = [
+      ...paragraphs.slice(0, 3),
+      coverage,
+      ...gaps,
+      ...p.preview.cycles.map((c) =>
+        r.exports.txt[all.findIndex((x) => x.id === c.id)].replace(
+          '相对参考截止：还没有下一个周期，无法计算（等下一次录入后自动补上）',
+          '相对参考截止：所选范围内没有下一周期，无法计算',
+        ),
+      ),
+    ].join('\n\n');
+    json.text = {
+      ...r.exports.json,
+      cycles: p.preview.cycles,
+      cycleSummaries: p.preview.cycles.map((c) => ({
+        ...r.exports.json.cycleSummaries.find((s) => s.cycleId === c.id),
+        unknownMs: 0,
+      })),
+      schemaVersion: 4,
+      statisticsVersion: 2,
+      exportScope: 'range',
+      exportRange: json.text.exportRange,
+      dailyCoverage: p.preview.dailyCoverage,
+    };
+    pdf.blocks = [
+      ...pdf.blocks.slice(0, 3),
+      { kind: 'para', text: coverage },
+      ...gaps.map((text) => ({ kind: 'para', text })),
+      ...p.preview.cycles.flatMap((c) =>
+        r.exports.pdfBlocks[all.findIndex((x) => x.id === c.id)].map((b) =>
+          b.text === '相对参考截止：还没有下一个周期，无法计算'
+            ? { ...b, text: '相对参考截止：所选范围内没有下一周期，无法计算' }
+            : b,
+        ),
+      ),
+    ];
+  }
+  return r;
+}
+
 // Field paths use only a controlled vocabulary; arrays and dynamic map keys are
 // anonymized. Array order is significant; plain object property order is not.
-function compare(a, b) {
+function compare(a, b, approvedSchema4 = false, comparisonCapture = undefined) {
+  // Q25–34: derive approved expectations from the independent baseline's facts,
+  // not from the candidate. Compare the complete transformed result below.
+  if (approvedSchema4 && a.parsed)
+    a = expectedStatisticsV2(a, comparisonCapture?.asOfMs, comparisonCapture?.zone);
   const counts = {};
   function add(path, type) {
     const key = `${path || 'root'}:${type}`;
@@ -75,6 +394,45 @@ function compare(a, b) {
     ) {
       for (const k of new Set([...Object.keys(x), ...Object.keys(y)])) {
         const next = `${path}.${fields.has(k) ? k : '<field>'}`;
+        // Schema-4 additions are explicitly checked, not wildcard-filtered.
+        // The baseline self-test still compares old versus old without exemptions.
+        if (approvedSchema4 && !Object.hasOwn(x, k) && Object.hasOwn(y, k)) {
+          if (
+            k === 'unknownMs' &&
+            y[k] === 0 &&
+            (path === '.summaries[].summary' ||
+              path === '.summaries[].<field>' ||
+              path === '.exports.json.cycleSummaries[]')
+          )
+            continue;
+          if (k === 'statisticsVersion' && path === '.exports.json' && y[k] === 2) continue;
+          if (k === 'schemaVersion' && path === '.backupResult.result' && y[k] >= 1 && y[k] <= 3)
+            continue;
+          if (
+            k === 'capturedAtMs' &&
+            path === '.backupResult.result' &&
+            y[k] === comparisonCapture?.exportedAtMs
+          )
+            continue;
+        }
+        if (
+          approvedSchema4 &&
+          k === 'schemaVersion' &&
+          x[k] === 3 &&
+          y[k] === 4 &&
+          ['.parsed', '.exports.json', '.restores[].result', '.operations[]'].includes(path)
+        )
+          continue;
+        if (
+          approvedSchema4 &&
+          k === 'avgSleepMs' &&
+          x[k] === 0 &&
+          y[k] === null &&
+          x.days === 0 &&
+          y.days === 0 &&
+          ['.trendSummary', '.exports.json.trendSummary'].includes(path)
+        )
+          continue;
         if (!Object.hasOwn(x, k) || !Object.hasOwn(y, k)) add(next, 'presence');
         else visit(x[k], y[k], next);
       }
@@ -254,6 +612,17 @@ function selfTest() {
   }
   const open = openSegmentShift(before, shifted.after, shifted.diff);
   results.openSegment = open;
+  // Negative controls exercise the approved transformation itself: a wrong
+  // eligibility or extra field must fail even when approved deltas are active.
+  const approved = expectedStatisticsV2(before, N, zones[0]);
+  const changed = structuredClone(approved);
+  changed.trend[0].metricEligibility.totalSleepMs += 1;
+  results.perturbations.approvedEligibility = total(
+    compare(before, changed, true, { asOfMs: N, zone: zones[0] }),
+  );
+  const extra = structuredClone(approved);
+  extra.exports.json.cycleSummaries[0].arbitraryField = true;
+  results.perturbations.unapprovedField = total(compare(approved, extra));
   const passed =
     results.oldVsOld === 0 &&
     Object.values(results.perturbations).every((v) => v > 0) &&
@@ -333,6 +702,8 @@ function syntheticCases() {
 
 function main() {
   const argv = process.argv.slice(2);
+  const latestMain = argv.length === 1 && argv[0] === '--main-baseline';
+  if (latestMain) argv.length = 0;
   if (argv.length === 1 && argv[0] === '--self-test') return selfTest();
   const options = {};
   for (let i = 0; i < argv.length; i += 2) {
@@ -381,9 +752,26 @@ function main() {
   const results = [];
   for (const item of work)
     for (const zone of item.onlyZone ? [item.onlyZone] : zones.slice(0, 2)) {
-      const old = execute('baseline', item.text, zone, item.now),
-        candidate = execute('candidate', item.text, zone, item.now);
-      const diff = compare(old, candidate);
+      const contracts = latestMain && item.name === 'schema-3';
+      const old = execute(
+          latestMain ? 'main-baseline' : 'baseline',
+          item.text,
+          zone,
+          item.now,
+          contracts,
+        ),
+        candidate = execute('candidate', item.text, zone, item.now, contracts);
+      let inputCapture;
+      try {
+        inputCapture = JSON.parse(item.text).exportedAtMs;
+      } catch {
+        /* malformed input */
+      }
+      const diff = compare(old, candidate, true, {
+        exportedAtMs: inputCapture,
+        asOfMs: item.now,
+        zone,
+      });
       const oldPreservation = preservation(item.text, old);
       const preserved = preservation(item.text, candidate);
       const equal = total(diff) === 0;

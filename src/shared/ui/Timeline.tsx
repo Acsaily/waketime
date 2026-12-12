@@ -13,11 +13,13 @@ export function Timeline({
   now,
   onEdit,
   disabled = false,
+  window,
   categories = defaultCategories(),
   emptyHint = '还没有计次记录，点上面的「计次」开始记录',
 }: {
   segments: Segment[];
   now: number;
+  window?: { startAtMs: number; endAtMs: number };
   onEdit?: (segment: Segment) => void;
   disabled?: boolean;
   categories?: CategoryDefinition[];
@@ -29,13 +31,18 @@ export function Timeline({
       {segments.map((s) => {
         const running = s.endAtMs === 0;
         const end = running ? now : s.endAtMs;
-        const duration = Math.max(0, end - s.startAtMs);
+        const duration = Math.max(
+          0,
+          Math.min(window?.endAtMs ?? end, end) - Math.max(window?.startAtMs ?? 0, s.startAtMs),
+        );
         const crossDay = new Date(s.startAtMs).toDateString() !== new Date(end).toDateString();
         const category = categoryOf(s);
+        const time = (ms: number) =>
+          `${crossDay ? `${new Date(ms).getMonth() + 1}/${new Date(ms).getDate()} ` : ''}${formatClock(ms)}`;
         const content = (
           <>
             <div className="timeline-time">
-              {formatClock(s.startAtMs)} – {running ? '现在' : formatClock(s.endAtMs)}
+              {time(s.startAtMs)} – {running ? '现在' : time(s.endAtMs)}
               {crossDay ? <span className="tag">跨日</span> : null}
             </div>
             <div className="timeline-note">
@@ -52,9 +59,14 @@ export function Timeline({
                   </span>
                 )}
               </span>
-              {onEdit ? <span className="timeline-edit-hint">编辑 / 拆分 / 合并</span> : null}
+              {onEdit ? (
+                <span className="timeline-edit-hint">
+                  {s.backfilled ? '补记 · 更正或撤销' : '编辑 / 拆分 / 合并'}
+                </span>
+              ) : null}
             </div>
             <div className="timeline-duration">
+              {window && crossDay ? '当日 ' : ''}
               {duration < 60_000 ? '<1m' : formatHuman(duration)}
             </div>
           </>
