@@ -15,6 +15,11 @@ import {
   planReconstruction,
   type SleepBackfillInput,
   type Cycle,
+  cutForNextDay,
+  repairWakeGap,
+  computeCycle,
+  DAY_MS,
+  type NextDayConflict,
 } from '../modules/time-tracking/index';
 import {
   changeCategories,
@@ -57,6 +62,14 @@ export interface NewSleepInput {
   reportedTotalMs?: number | null;
   note?: string | null;
   screenshot?: ScreenshotInput | null;
+}
+
+export interface NextDayReview {
+  revision: number;
+  cycleId: string;
+  sleepAtMs: number;
+  wakeAtMs: number;
+  conflicts: NextDayConflict[];
 }
 
 function sleepInputErrorMessage(error: SleepInputError): string {
@@ -241,21 +254,203 @@ export function createApplication({
       await store.save(snapshot.data);
     });
 
-  // Baseline deliberately retains two queued operations: a notification lap
-  // interleaved before native start is not atomic with this read. A manual
-  // sleep onset additionally has to know the actual last recorded boundary, so
-  // it fails closed when the pre-start refresh cannot read native state instead
-  // of validating against a stale mirror.
-  const beginNextCycle = async (input: NewSleepInput) => {
+  /** One queued save from the original form. The exceptional review never grants
+   * permission to change facts from a different revision or sleep interval. */
+  const beginNextCycle = (
+    input: NewSleepInput,
+    approved?: NextDayReview,
+    expectedCycleId?: string,
+  ) => queueEdit(() => saveNextCycle(input, approved, expectedCycleId));
+
+  async function saveNextCycle(
+    input: NewSleepInput,
+    approved?: NextDayReview,
+    expectedCycleId?: string,
+    refreshConflict = true,
+  ): Promise<NextDayReview | void> {
+    requireWritable();
     if (!isNativePlatform) return;
-    const refreshed = await refreshLive();
-    if (typeof input.sleepAtMs === 'number' && refreshed === null) {
+    const current = await timer.getState().catch(() => {
       throw new Error('无法读取当前计时状态，请稍后重试（未开始新周期）');
+    });
+    if (current.maintenanceOperationId) throw new Error('恢复尚未完成，请重新打开 App');
+    const now = clock.now();
+    const old = current.status === 'idle' ? undefined : current;
+    if (expectedCycleId !== undefined && old?.cycleId !== expectedCycleId)
+      throw new Error('当前作息周期已变化，请关闭表单后重新打开');
+    const wakeAtMs = input.wakeAtMs;
+    const sleepAtMs = input.sleepAtMs ?? wakeAtMs - input.sleepDurationMs;
+    const times = { sleepAtMs, wakeAtMs };
+    const invalid = validateSleepInput(times, now);
+    if (invalid) throw new Error(sleepInputErrorMessage(invalid));
+    if (wakeAtMs > now) throw new Error('起床时间不能是未来');
+    if (
+      old?.clockAnomaly &&
+      old.effectiveAtMs !== undefined &&
+      Math.abs((old.observedAtMs ?? now) - old.effectiveAtMs) > 5_000
+    )
+      throw new Error('当前设备时钟与计时记录不一致，请先校正系统时间');
+    if (now >= wakeAtMs + DAY_MS) throw new Error('起床已超过 24 小时，请在历史中补录这次睡眠');
+    const before = old ? applyLiveState(snapshot.data, old, now) : snapshot.data;
+    const oldCycle = before.cycles.find((c) => c.id === old?.cycleId);
+    if (
+      (oldCycle && sleepAtMs < oldCycle.wakeAtMs) ||
+      before.cycles.some(
+        (c) =>
+          c.id !== oldCycle?.id &&
+          ((latestRecordedBoundary([c]) ?? 0) > sleepAtMs ||
+            (c.closedAtMs === null && c.lifecycle === 'needs-review')),
+      )
+    )
+      throw new Error('这段睡眠与其他周期记录重叠，请核对入睡和起床时间');
+    const cycleId = uniqueCycleId(cycleIdFor(wakeAtMs), before.cycles);
+    const metrics = {
+      score: input.score ?? null,
+      reportedTotalMs: input.reportedTotalMs ?? null,
+      note: input.note ?? null,
+    };
+    const saveScreenshot = () =>
+      input.screenshot ? files.saveScreenshot(input.screenshot, cycleId) : Promise.resolve(null);
+    const withMetrics = (data: AppData, screenshotPath: string | null) => ({
+      ...data,
+      cycles: data.cycles.map((c) =>
+        c.id === cycleId ? { ...c, screenshotPath, sleepMetrics: metrics } : c,
+      ),
+    });
+    const boundary = latestRecordedBoundary(before.cycles, old?.cycleId);
+    const globalOverlap = before.unknownIntervals?.some(
+      (u) => u.startAtMs <= now && (u.endAtMs ?? Infinity) > sleepAtMs,
+    );
+    if (
+      !old ||
+      (oldCycle &&
+        !globalOverlap &&
+        old.lifecycle !== 'needs-review' &&
+        (boundary === null || sleepAtMs > boundary) &&
+        !old.segments.some((s) => !s.endAtMs && categoryOf(s) === 'sleep'))
+    ) {
+      // Keep the clean transition unchanged; compare the fresh revision on
+      // Android so a notification action cannot fall between read and start.
+      const screenshotPath = await saveScreenshot();
+      const state = await timer.startCycle({
+        ...times,
+        cycleId,
+        expectedRevision: current.revision,
+      });
+      const data = withMetrics(applyLiveState(before, state, now), screenshotPath);
+      publish({ live: state, data });
+      await store.save(data);
+      return;
     }
-    const base = cycleIdFor(input.wakeAtMs);
-    const cycleId = uniqueCycleId(base, snapshot.data.cycles);
-    await startCycle({ ...input, cycleId } as NewSleepInput & { cycleId: string });
-  };
+    if (!oldCycle || current.revision === undefined)
+      throw new Error('无法安全接续当前计时，请重新打开 App');
+    const cut = cutForNextDay(oldCycle, cycleId, times, now);
+    const review = {
+      ...times,
+      cycleId: oldCycle.id,
+      revision: current.revision,
+      conflicts: cut.conflicts,
+    };
+    if (
+      cut.conflicts.length &&
+      (!approved ||
+        approved.revision !== review.revision ||
+        approved.cycleId !== review.cycleId ||
+        approved.sleepAtMs !== sleepAtMs ||
+        approved.wakeAtMs !== wakeAtMs ||
+        JSON.stringify(approved.conflicts) !== JSON.stringify(review.conflicts))
+    )
+      return review;
+
+    const segments = cut.segments;
+    const openAt = Math.max(
+      wakeAtMs,
+      old.status === 'ended' && old.lifecycle === 'active' && segments.length ? now : wakeAtMs,
+      ...segments.map((s) => s.endAtMs || s.startAtMs),
+      ...cut.unknown.map((u) => u.endAtMs ?? now),
+    );
+    if (!segments.some((s) => s.endAtMs === 0))
+      segments.push({
+        id: globalThis.crypto.randomUUID(),
+        seq: 0,
+        startAtMs: openAt,
+        endAtMs: 0,
+        category: 'unclassified',
+        note: '',
+        source: 'app',
+        origin: 'inferred',
+        confirmation: 'inferred',
+      });
+    const nativeCandidate: LiveState = {
+      ...times,
+      cycleId,
+      targetAtMs: computeCycle(times).targetAtMs,
+      status: 'running',
+      lifecycle: 'active',
+      sessionId: globalThis.crypto.randomUUID(),
+      sessionStartedAtMs: wakeAtMs,
+      notificationsEnabled: current.notificationsEnabled,
+      clockAnomaly: false,
+      reviewBoundary: { limitAtMs: wakeAtMs + DAY_MS, confirmations: cut.confirmations },
+      unknownIntervals: cut.unknown,
+      segments: segments.map((s, i) => ({
+        ...s,
+        seq: i + 1,
+        category: categoryOf(s),
+        origin: s.origin ?? 'legacy',
+        confirmation: s.confirmation ?? 'legacy',
+      })),
+    };
+    // Use the same wake-gap normalization for both mirrors, not a second
+    // inference when the new cycle is loaded from disk or Android restarts.
+    nativeCandidate.segments = repairWakeGap(
+      nativeCandidate.segments,
+      wakeAtMs,
+      cycleId,
+      cut.unknown,
+    ).map((s) => ({
+      ...s,
+      origin: s.origin ?? 'system-gap',
+      confirmation: s.confirmation ?? 'inferred',
+    }));
+    const screenshotPath = await saveScreenshot();
+    const candidate = withMetrics(
+      applyLiveState(
+        {
+          ...before,
+          ...(globalOverlap
+            ? {
+                // The newly entered cycle owns the timeline from main sleep onward.
+                // Keep the earlier portion of global missing-time attribution.
+                unknownIntervals: before.unknownIntervals!.flatMap((u) => {
+                  if ((u.endAtMs ?? Infinity) <= sleepAtMs) return [u];
+                  return u.startAtMs < sleepAtMs ? [{ ...u, endAtMs: sleepAtMs }] : [];
+                }),
+              }
+            : {}),
+          cycles: before.cycles.map((c) => (c.id === oldCycle.id ? cut.closed : c)),
+        },
+        nativeCandidate,
+        now,
+      ),
+      screenshotPath,
+    );
+    try {
+      await commitAtomicChange(before, candidate, nativeCandidate, current.revision);
+    } catch (e) {
+      // A failed CAS with its journal safely removed can re-read once. A
+      // changed independent fact must be shown again, never auto-approved.
+      const actual = snapshot.live;
+      if (
+        refreshConflict &&
+        safeToWrite &&
+        actual?.cycleId === current.cycleId &&
+        actual.revision !== current.revision
+      )
+        return saveNextCycle(input, approved, expectedCycleId, false);
+      throw e;
+    }
+  }
   const runNative = (operation: () => Promise<LiveState>) =>
     queueEdit(async () => {
       requireWritable();
@@ -396,38 +591,52 @@ export function createApplication({
         writeData(plan.candidate);
         return;
       }
-      safeToWrite = false;
-      try {
-        const live = await commitRecovery(store, timer, {
-          operationId: globalThis.crypto.randomUUID(),
-          expectedRevision: plan.expectedRevision!,
-          before: plan.checkpoint ?? plan.before,
-          candidate: plan.candidate,
-          nativeCandidate: plan.nativeCandidate,
-          phase: 'prepared',
-        });
-        publish({ live, data: plan.candidate });
-        safeToWrite = true;
-      } catch (e) {
-        // A definitive pre-commit conflict leaves neither durable marker nor journal.
-        // Permit a new preview without requiring a restart only in that case.
-        try {
-          const pending = await store.loadRecovery?.();
-          const actual = await timer.getState();
-          if (pending === null && !actual.maintenanceOperationId) {
-            safeToWrite = true;
-            publish({ live: actual });
-          }
-        } catch {
-          /* uncertain state remains read-only */
-        }
-        publish({
-          error:
-            (safeToWrite ? '记录已变化，请重新预览：' : '恢复未完成，请重新打开 App：') + String(e),
-        });
-        throw e;
-      }
+      await commitAtomicChange(
+        plan.checkpoint ?? plan.before,
+        plan.candidate,
+        plan.nativeCandidate,
+        plan.expectedRevision!,
+      );
     });
+
+  async function commitAtomicChange(
+    before: AppData,
+    candidate: AppData,
+    nativeCandidate: LiveState,
+    expectedRevision: number,
+  ) {
+    safeToWrite = false;
+    try {
+      const live = await commitRecovery(store, timer, {
+        operationId: globalThis.crypto.randomUUID(),
+        expectedRevision,
+        before,
+        candidate,
+        nativeCandidate,
+        phase: 'prepared',
+      });
+      publish({ live, data: candidate, error: null });
+      safeToWrite = true;
+    } catch (e) {
+      // A definitive pre-commit conflict leaves neither durable marker nor journal.
+      try {
+        const pending = await store.loadRecovery?.();
+        const actual = await timer.getState();
+        if (pending === null && !actual.maintenanceOperationId) {
+          safeToWrite = true;
+          publish({ live: actual });
+        }
+      } catch {
+        /* uncertain state remains read-only */
+      }
+      publish({
+        error:
+          (safeToWrite ? '记录已变化，请重新核对：' : '恢复未完成，请重新打开 App：') + String(e),
+      });
+      if (!safeToWrite) throw new Error('保存尚未完成，请重新打开 App 继续恢复', { cause: e });
+      throw e;
+    }
+  }
   const previewReconstruction = (inputs: SleepBackfillInput[]) =>
     queueEdit(async () => {
       requireReadyAndWritable();

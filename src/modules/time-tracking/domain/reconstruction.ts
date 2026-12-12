@@ -88,7 +88,36 @@ function effectiveFacts(cycle: Cycle, asOfMs: number) {
   return { cycle, segments, unknown };
 }
 
-const numbered = (segments: Segment[]) => segments.map((s, i) => ({ ...s, seq: i + 1 }));
+export const numbered = (segments: Segment[]) => segments.map((s, i) => ({ ...s, seq: i + 1 }));
+
+/** Two retained pieces of a time span. Keep the note on one side, not both. */
+export function retainSegmentOutsideSleep(
+  s: Segment,
+  start: number,
+  end: number,
+  parts: RetainedPart[],
+  notePart = parts[0],
+) {
+  const split = parts.length === 2;
+  return {
+    before: parts.includes('before')
+      ? {
+          ...s,
+          endAtMs: Math.min(s.endAtMs || start, start),
+          note: notePart === 'before' ? s.note : '',
+        }
+      : null,
+    after: parts.includes('after')
+      ? {
+          ...s,
+          id: split ? `${s.id}:split:${end}` : s.id,
+          startAtMs: Math.max(s.startAtMs, end),
+          ...(split ? { splitFromId: s.splitFromId ?? s.id } : {}),
+          note: notePart === 'after' ? s.note : '',
+        }
+      : null,
+  };
+}
 
 function needsResolution(s: Segment, cycleId: string) {
   if (categoryOf(s) === 'sleep' || s.confirmation === 'confirmed' || s.origin === 'explicit')
@@ -235,22 +264,9 @@ export function planReconstruction(
           ? (input.segmentResolutions?.find((r) => r.cycleId === cycle.id && r.segmentId === s.id)
               ?.notePart ?? parts[0])
           : parts[0];
-        if (parts.includes('before'))
-          before.push({
-            ...s,
-            endAtMs: Math.min(s.endAtMs || asOfMs, start),
-            note: notePart === 'before' ? s.note : '',
-          });
-        // Preserve a live tail unchanged for a nap; for a new main cycle the
-        // tail is frozen at the preview time and needs explicit continuation.
-        if (parts.includes('after'))
-          after.push({
-            ...s,
-            id: split ? `${s.id}:split:${end}` : s.id,
-            startAtMs: Math.max(s.startAtMs, end),
-            ...(split ? { splitFromId: s.splitFromId ?? s.id } : {}),
-            note: notePart === 'after' ? s.note : '',
-          });
+        const retained = retainSegmentOutsideSleep(s, start, end, parts, notePart);
+        if (retained.before) before.push(retained.before);
+        if (retained.after) after.push(retained.after);
       }
       for (const u of unknown) {
         if (u.startAtMs < start)

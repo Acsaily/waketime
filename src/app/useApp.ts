@@ -19,6 +19,7 @@ export function useApp(app: Application = application, onForeground = subscribeF
   useEffect(
     () =>
       onForeground(() => {
+        setNow(Date.now());
         void app.refreshLive();
       }),
     [app, onForeground],

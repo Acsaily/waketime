@@ -5,8 +5,8 @@ import type { CategoryId } from '../../modules/classification/index';
 import { categoryOf } from '../../modules/time-tracking/index';
 import { PRE_SLEEP_CATEGORY } from '../../modules/classification/index';
 import {
-  buildCategoryDayTotals,
-  buildCategoryPeriod,
+  buildCalendarDayTotals,
+  buildCategoryPeriodFromTotals,
   canNextPeriod,
   canPrevPeriod,
   categoryEntries,
@@ -16,7 +16,7 @@ import {
   type StatsMode,
   type StatsView,
 } from '../../modules/analytics/index';
-import { buildDayMetrics, formatDateShort } from '../../modules/analytics/index';
+import { formatDateShort, msOfDateKey, startOfLocalDayMs } from '../../modules/analytics/index';
 import { formatClock, formatHuman } from '../../modules/time-tracking/index';
 import { CategoryStatsPanel, type PendingSegmentRow } from './CategoryStatsPanel';
 import { CategoryManager } from './CategoryManager';
@@ -34,11 +34,16 @@ const MODES: Array<{ key: StatsMode; label: string }> = [
 
 export function Stats({ api }: { api: AppApi }) {
   const { data, now, live, error } = api;
-  const nowMinute = Math.floor(now / 60_000) * 60_000;
+  const timeline =
+    live?.clockAnomaly && live.effectiveAtMs !== undefined && live.observedAtMs !== undefined
+      ? live.effectiveAtMs + Math.max(0, now - live.observedAtMs)
+      : now;
+  const nowMinute = Math.floor(timeline / 60_000) * 60_000;
   const [panel, setPanel] = useState<Panel>('stats');
   const [slide, setSlide] = useState<'left' | 'right'>('right');
   const [mode, setMode] = useState<StatsMode>('week');
-  const [anchor, setAnchor] = useState(() => Date.now());
+  const [selectedAnchor, setAnchor] = useState<number | null>(null);
+  const anchor = selectedAnchor ?? startOfLocalDayMs(now);
   const [view, setView] = useState<StatsView>('total');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [level, setLevel] = useState<StatsLevel>('parent');
@@ -73,11 +78,14 @@ export function Stats({ api }: { api: AppApi }) {
     [data.cycles, live],
   );
 
-  const days = useMemo(() => buildDayMetrics(cycles, nowMinute, data), [cycles, nowMinute, data]);
-  const dayTotals = useMemo(() => buildCategoryDayTotals(days, nowMinute), [days, nowMinute]);
+  const dayTotals = useMemo(
+    () => buildCalendarDayTotals(cycles, nowMinute, data.unknownIntervals),
+    [cycles, nowMinute, data.unknownIntervals],
+  );
+  const calendarMinute = Math.floor(now / 60_000) * 60_000;
   const period = useMemo(
-    () => buildCategoryPeriod(days, mode, anchor, nowMinute, dayTotals),
-    [days, mode, anchor, nowMinute, dayTotals],
+    () => buildCategoryPeriodFromTotals(dayTotals, mode, anchor, calendarMinute),
+    [mode, anchor, calendarMinute, dayTotals],
   );
   const entries = useMemo(
     () => categoryEntries(period, data.settings.categories, level, drillParentId),
@@ -86,8 +94,8 @@ export function Stats({ api }: { api: AppApi }) {
   const levelTotalMs = useMemo(() => entries.reduce((sum, entry) => sum + entry.ms, 0), [entries]);
   const pct = useMemo(() => percentMap(entries, levelTotalMs), [entries, levelTotalMs]);
   const earliestMs = useMemo(
-    () => (cycles.length ? Math.min(...cycles.map((c) => c.wakeAtMs)) : null),
-    [cycles],
+    () => (dayTotals.size ? Math.min(...[...dayTotals.keys()].map(msOfDateKey)) : null),
+    [dayTotals],
   );
   const pending = useMemo<PendingSegmentRow[]>(
     () =>
@@ -131,7 +139,7 @@ export function Stats({ api }: { api: AppApi }) {
 
   const switchMode = (next: StatsMode) => {
     setMode(next);
-    setAnchor(Date.now());
+    setAnchor(null);
     setMessage(null);
   };
 
@@ -259,15 +267,19 @@ export function Stats({ api }: { api: AppApi }) {
                   type="button"
                   className="btn ghost stats-period-btn"
                   aria-label="下一个周期"
-                  disabled={!canNextPeriod(mode, anchor, nowMinute)}
-                  onClick={() => setAnchor(shiftPeriod(mode, anchor, 1))}
+                  disabled={!canNextPeriod(mode, anchor, calendarMinute)}
+                  onClick={() => {
+                    const next = shiftPeriod(mode, anchor, 1);
+                    setAnchor(canNextPeriod(mode, next, calendarMinute) ? next : null);
+                  }}
                 >
                   ›
                 </button>
               </div>
+              <small className="muted">按本地自然日分摊，历史与导出按起床日归档</small>
             </div>
 
-            {cycles.length === 0 ? (
+            {cycles.length === 0 && dayTotals.size === 0 ? (
               <div className="hero-card empty">
                 <div className="hero-title">还没有可统计的记录</div>
                 <p className="hint">先到「今日」录入一次睡眠，这里会按周、月、年汇总分类时间。</p>

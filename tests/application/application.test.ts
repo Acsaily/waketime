@@ -102,6 +102,7 @@ function fixture({
     tail.note = note;
     tail.source = source;
     state.segments.push(open(category));
+    if (state.revision !== undefined) state.revision++;
     return clone(state);
   }
   const timer: TimerPort = {
@@ -121,6 +122,8 @@ function fixture({
     async startCycle(input) {
       calls.push('startCycle');
       beforeStart?.();
+      if (input.expectedRevision !== undefined && input.expectedRevision !== state.revision)
+        throw new Error('计时记录已变化');
       state = {
         ...live(),
         ...input,
@@ -830,24 +833,28 @@ describe('application coordination without React', () => {
   );
 
   it('begins a same-day cycle with next unused ID and closes the prior open tail as pre-sleep', async () => {
-    const d = defaultData();
-    d.cycles = [cycle([], `${base}-2`), cycle([], `${base}-4`)];
-    const f = fixture({ initial: d });
+    const historical = historyData();
+    const prior = historical.cycles[0];
+    historical.cycles = [
+      { ...prior, id: `${base}-2` },
+      { ...prior, id: `${base}-4` },
+    ];
+    const f = fixture({ initial: historical });
     await f.app.initialize();
     await f.app.updateSleepMetrics(base, {
       screenshotPath: 'keep.jpg',
       sleepMetrics: { score: 80, note: 'keep', reportedTotalMs: null },
     });
-    const newWake = T + H; // T is midnight or 16:00 depending on zone, both remain same local date here.
-    await f.app.beginNextCycle({ wakeAtMs: newWake, sleepDurationMs: H / 2 });
+    const newWake = T + 2 * H;
+    await f.app.beginNextCycle({ wakeAtMs: newWake, sleepDurationMs: H });
     expect(f.app.getSnapshot().live!.cycleId).toBe(`${base}-3`);
     expect(records(f.app)).toMatchObject({
-      closedAtMs: T + H / 2,
+      closedAtMs: T + H,
       screenshotPath: 'keep.jpg',
       sleepMetrics: { score: 80 },
       session: {
         status: 'ended',
-        segments: [{ id: 'j', endAtMs: T + H / 2, category: 'pre-sleep' }],
+        segments: [{ id: 'j', endAtMs: T + H, category: 'pre-sleep' }],
       },
     });
   });
@@ -938,22 +945,35 @@ describe('application coordination without React', () => {
     expect(f.calls.slice(count)).not.toContain('startCycle');
   });
 
-  it('known baseline limitation: next cycle can proceed after failed refresh', async () => {
+  it('keeps the prior cycle intact if a duration-based save cannot read the live state', async () => {
     const f = fixture();
     await f.app.initialize();
+    const before = f.persisted();
     f.failRead();
-    await f.app.beginNextCycle({ wakeAtMs: T + 12 * H, sleepDurationMs: 8 * H });
-    expect(f.calls).toContain('startCycle');
-    expect(f.app.getSnapshot().error).toContain('native read failed');
+    await expect(
+      f.app.beginNextCycle({ wakeAtMs: T + 3 * H, sleepDurationMs: 2 * H }),
+    ).rejects.toThrow('无法读取当前计时状态');
+    expect(f.calls).not.toContain('startCycle');
+    expect(f.persisted()).toEqual(before);
   });
 
-  it('known baseline limitation: lap between refresh and native start is absent from old history', async () => {
-    const f = fixture();
+  it('rejects a stale ordinary start rather than discarding a concurrent notification lap', async () => {
+    const f = fixture({ active: { ...live(), revision: 12 } });
     await f.app.initialize();
     f.onBeforeStart(f.notificationLap);
-    await f.app.beginNextCycle({ wakeAtMs: T + 12 * H, sleepDurationMs: 8 * H });
-    expect(records(f.app).session!.segments.map((s) => s.id)).toEqual(['j']);
-    expect(records(f.app).session!.segments[0].note).toBe('');
+    const before = f.persisted();
+    await expect(
+      f.app.beginNextCycle({ wakeAtMs: T + 3 * H, sleepDurationMs: 2 * H }),
+    ).rejects.toThrow('计时记录已变化');
+    expect(f.persisted()).toEqual(before);
+    expect(f.nativeState()).toMatchObject({
+      cycleId: base,
+      revision: 13,
+      segments: [
+        expect.objectContaining({ note: 'notification note' }),
+        expect.objectContaining({ endAtMs: 0 }),
+      ],
+    });
   });
 
   it.each(['startNap', 'endNap'] as const)(

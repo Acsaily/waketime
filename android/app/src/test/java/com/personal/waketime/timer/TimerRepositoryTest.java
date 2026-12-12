@@ -1057,6 +1057,48 @@ public class TimerRepositoryTest {
     }
 
     @Test
+    public void rolloverCandidateFromFrozenCycleKeepsMorningLapAndReanchorsTimer() {
+        FakeClock clock = new FakeClock(); MemStore store = new MemStore();
+        TimerRepository repo = new TimerRepository(store, clock);
+        long oldWake = clock.wall;
+        long hour = 3_600_000L;
+        repo.startCycle("old", oldWake - 8 * hour, oldWake);
+        clock.advance(25 * hour);
+        TimerState frozen = repo.getState();
+        assertEquals("needs-review", frozen.lifecycle);
+        assertEquals(oldWake + 24 * hour, frozen.segments.get(0).endAtMs);
+        TimerState next = new TimerState();
+        next.cycleId = "next";
+        next.sleepAtMs = oldWake + 17 * hour;
+        next.wakeAtMs = oldWake + 24 * hour;
+        next.targetAtMs = TimerMath.targetAt(next.sleepAtMs);
+        next.limitAtMs = next.wakeAtMs + TimerMath.DAY_MS;
+        next.status = TimerState.STATUS_RUNNING;
+        next.sessionId = "new-session";
+        next.sessionStartedAtMs = next.wakeAtMs;
+        TimerState.Segment lap = new TimerState.Segment();
+        lap.id = "morning-lap";
+        lap.startAtMs = next.wakeAtMs;
+        lap.endAtMs = next.wakeAtMs + 25 * 60_000L;
+        lap.note = "morning fact";
+        next.segments.add(lap);
+        TimerState.Segment tail = new TimerState.Segment();
+        tail.id = "tail";
+        tail.startAtMs = lap.endAtMs;
+        next.segments.add(tail);
+        repo.replaceStateIfUnchanged(frozen.revision, next.toJson(), "next-day");
+        expectFailure(() -> repo.lap("blocked during maintenance", "notification"));
+        repo.finishMaintenance("next-day");
+        TimerRepository reopened = new TimerRepository(store, clock);
+        assertEquals("morning fact", reopened.getState().segments.get(0).note);
+        assertEquals(7 * hour, TimerMath.totalSleepMs(reopened.getState(), clock.wall));
+        clock.advance(60_000L);
+        TimerState lapped = reopened.lap("ongoing", "notification");
+        assertEquals(clock.wall, lapped.segments.get(1).endAtMs);
+        assertEquals(61 * 60_000L, TimerMath.awakeMs(lapped, clock.wall));
+    }
+
+    @Test
     public void emptyStateHasNoOpenSegment() {
         TimerRepository repo = new TimerRepository(new MemStore(), new FakeClock());
         TimerState s = repo.getState();

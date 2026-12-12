@@ -24,7 +24,7 @@ async function openApp(page: Page) {
     { key: storageKey, data: original },
   );
   await page.goto('/');
-  await expect(page.getByRole('button', { name: '录入昨晚的睡眠' })).toBeVisible();
+  await expect(page.getByRole('button', { name: '记录睡眠' })).toBeVisible();
 }
 
 async function noOverflow(page: Page) {

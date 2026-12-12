@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
 import type { AppApi } from '../../application/index';
-import { SleepDialog, type SleepFormValue } from './SleepDialog';
 import { SegmentEditor } from '../../shared/ui/SegmentEditor';
 import { TodayCategorySummary } from './TodayCategorySummary';
 import { Timeline } from '../../shared/ui/Timeline';
@@ -12,12 +11,13 @@ import {
   formatDuration,
   formatHuman,
 } from '../../modules/time-tracking/index';
+import { categoryOf, summarizeCycle } from '../../modules/time-tracking/index';
 import {
-  categoryOf,
-  latestRecordedBoundary,
-  summarizeCycle,
-} from '../../modules/time-tracking/index';
-import { wakeDateOf } from '../../modules/analytics/index';
+  buildCalendarDayTotals,
+  dateKeyOfMs,
+  startOfLocalDayMs,
+  wakeDateOf,
+} from '../../modules/analytics/index';
 
 export function Today({ api }: { api: AppApi }) {
   const { live, data, error, screenshotUrl } = api;
@@ -25,7 +25,6 @@ export function Today({ api }: { api: AppApi }) {
     live?.clockAnomaly && live.effectiveAtMs !== undefined && live.observedAtMs !== undefined
       ? live.effectiveAtMs + Math.max(0, api.now - live.observedAtMs)
       : api.now;
-  const [sleepOpen, setSleepOpen] = useState(false);
   const [backfillOpen, setBackfillOpen] = useState(false);
   const [confirmStart, setConfirmStart] = useState('');
   const [confirmEnd, setConfirmEnd] = useState('');
@@ -41,7 +40,7 @@ export function Today({ api }: { api: AppApi }) {
   const [shotUrl, setShotUrl] = useState<string | null>(null);
   const [shotOpen, setShotOpen] = useState(false);
 
-  // 不按午夜切天：只有用户主动开启第二天才进入新周期。
+  // 自然日展示跟随本地时钟；周期只由真实睡眠或显式恢复改变。
   const active = live !== null && live.status !== 'idle' && live.cycleId !== '';
   const cycle = active ? data.cycles.find((c) => c.id === live?.cycleId) : undefined;
   const segments: Segment[] = active ? live!.segments : [];
@@ -51,27 +50,48 @@ export function Today({ api }: { api: AppApi }) {
   const napping = running && !!openSegment && categoryOf(openSegment) === 'sleep';
   const timer = active && live ? deriveTimerDisplay(live.wakeAtMs, live.targetAtMs, now) : null;
   const overrun = timer?.phase === 'overrun';
-  // 活动段采用原生最新镜像，所有汇总均复用 core 的统一口径。
-  const totals =
+  const current =
     cycle && live
-      ? summarizeCycle(
-          {
-            ...cycle,
-            sleepAtMs: live.sleepAtMs,
-            wakeAtMs: live.wakeAtMs,
-            targetAtMs: live.targetAtMs,
-            unknownIntervals: live.unknownIntervals ?? cycle.unknownIntervals,
-            reviewBoundary: live.reviewBoundary ?? cycle.reviewBoundary,
-            session: {
-              id: live.sessionId,
-              status: running ? 'running' : 'ended',
-              startedAtMs: live.sessionStartedAtMs,
-              segments,
-            },
+      ? {
+          ...cycle,
+          sleepAtMs: live.sleepAtMs,
+          wakeAtMs: live.wakeAtMs,
+          targetAtMs: live.targetAtMs,
+          unknownIntervals: live.unknownIntervals ?? cycle.unknownIntervals,
+          reviewBoundary: live.reviewBoundary ?? cycle.reviewBoundary,
+          session: {
+            id: live.sessionId,
+            status: running ? ('running' as const) : ('ended' as const),
+            startedAtMs: live.sessionStartedAtMs,
+            segments,
           },
-          now,
-        )
+        }
       : null;
+  const totals = current ? summarizeCycle(current, now) : null;
+  const localMidnight = startOfLocalDayMs(api.now);
+  const today = buildCalendarDayTotals(
+    data.cycles
+      .filter((c) => (c.closedAtMs ?? Infinity) > localMidnight)
+      .map((c) => (current?.id === c.id ? current : c)),
+    now,
+    data.unknownIntervals,
+    api.now,
+  ).get(dateKeyOfMs(api.now));
+  const todaySummary = (
+    <section className="section" aria-label="今日累计">
+      <div className="section-head">
+        <span>今日累计</span>
+        <span className="muted small">从本地 00:00 起</span>
+      </div>
+      <p className="hint">
+        清醒 {formatHuman(today?.totalMs ?? 0)} · 睡眠 {formatHuman(today?.sleepMs ?? 0)}
+        {today?.unknownMs ? ` · 待确认 ${formatHuman(today.unknownMs)}` : ''}
+      </p>
+      {Boolean(today?.totalMs) && today ? (
+        <TodayCategorySummary totals={today} categories={data.settings.categories} />
+      ) : null}
+    </section>
+  );
   const budget = Math.max(
     0,
     86_400_000 - (totals?.totalSleepMs ?? (live ? live.wakeAtMs - live.sleepAtMs : 0)),
@@ -113,10 +133,6 @@ export function Today({ api }: { api: AppApi }) {
     }
   };
 
-  const onSaveSleep = async (value: SleepFormValue) => {
-    await api.startCycle(value); // SleepDialog 自己处理 busy 和可重试错误，不吞掉异常。
-    setSleepOpen(false);
-  };
   const onLap = () => {
     if (!running || napping || !live) return;
     const cycleId = live.cycleId;
@@ -135,50 +151,38 @@ export function Today({ api }: { api: AppApi }) {
     if (
       locked.current ||
       !window.confirm(
-        '结束这个周期？结束后不能再新增记录，历史里仍可编辑与合并；下次起床点「开启第二天」。',
+        '结束这个作息周期？结束后不能再向该周期计次，历史仍可编辑。下次起床后可点「记录睡眠」。',
       )
     )
       return;
     void perform('结束本周期', api.closeCycle);
   };
 
-  const defaultWake = new Date();
-  defaultWake.setHours(7, 0, 0, 0);
-  if (defaultWake.getTime() > Date.now()) defaultWake.setDate(defaultWake.getDate() - 1);
-
   if (!active) {
     return (
       <div className="page">
+        {todaySummary}
         <div className="hero-card empty">
-          <div className="hero-title">开启新的一天</div>
-          <p className="hint">睡醒后点一下「我现在起床了」，再填昨晚睡了多久，开始记录这一周期。</p>
+          <div className="hero-title">没有运行中的作息周期</div>
+          <p className="hint">起床后点「记录睡眠」，填入睡眠起止，计时从实际起床时刻算起。</p>
           {data.cycles.some((c) => c.closedAtMs === null && c.lifecycle === 'needs-review') && (
             <p role="status">
               有未接续的历史周期。请在设置中选择备份并确认接续，历史记录不会自动开始计时。
             </p>
           )}
-          <button className="btn primary block" onClick={() => setSleepOpen(true)}>
-            录入昨晚的睡眠
-          </button>
         </div>
         {actionError || error ? (
           <p className="error" role="alert">
             {actionError || error}
           </p>
         ) : null}
-        <SleepDialog
-          open={sleepOpen}
-          onClose={() => setSleepOpen(false)}
-          onSave={onSaveSleep}
-          initialWake={defaultWake.getTime()}
-          earliestSleepAtMs={latestRecordedBoundary(data.cycles)}
-        />
       </div>
     );
   }
 
   return (
     <div className="page" aria-busy={busy}>
+      {todaySummary}
       <div className="sleep-card">
         <div className="sleep-head">
           <span>当前周期 · {wakeDateOf(live!.wakeAtMs)} 起床</span>
@@ -245,7 +249,7 @@ export function Today({ api }: { api: AppApi }) {
 
       <div className={`stopwatch-card ${napping ? 'napping' : ''}`}>
         <div className="section-head">
-          <span className="card-label">实际清醒（不含补觉）</span>
+          <span className="card-label">本周期实际清醒（不含补觉）</span>
           {napping ? (
             <span className="nap-status" role="status">
               补觉中 · 秒表暂停
@@ -404,10 +408,6 @@ export function Today({ api }: { api: AppApi }) {
           </p>
         ) : null}
       </div>
-
-      {totals ? (
-        <TodayCategorySummary totals={totals} categories={data.settings.categories} />
-      ) : null}
 
       {pendingNotes.length > 0 ? (
         <button

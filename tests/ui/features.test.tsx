@@ -5,6 +5,7 @@ import type { AppApi, LiveState } from '../../src/application/index';
 import { defaultData } from '../../src/application/index';
 import { Today } from '../../src/features/today/Today';
 import { SleepDialog } from '../../src/features/today/SleepDialog';
+import { SleepEntry } from '../../src/features/today/SleepEntry';
 import { Settings } from '../../src/features/settings/Settings';
 import { formatDateTime, toLocalInputValue } from '../../src/modules/time-tracking/index';
 import { cycle, H, segment, T } from '../fixtures';
@@ -217,8 +218,8 @@ describe('feature UI and application boundary', () => {
     const { api } = fakeApi();
     const pending = deferred<void>();
     api.startCycle.mockReturnValueOnce(pending.promise);
-    render(<Today api={{ ...api, live: null }} />);
-    fireEvent.click(screen.getByRole('button', { name: '录入昨晚的睡眠' }));
+    render(<SleepEntry api={{ ...api, live: null }} />);
+    fireEvent.click(screen.getByRole('button', { name: '记录睡眠' }));
     const dialog = screen.getByRole('dialog');
     fireEvent.click(within(dialog).getByRole('button', { name: '8h' }));
     fireEvent.change(within(dialog).getByPlaceholderText('睡得怎么样'), {
@@ -246,8 +247,8 @@ describe('feature UI and application boundary', () => {
 
   it('defaults the sleep box to the derived onset and keeps the quick path payload unchanged', async () => {
     const { api } = fakeApi();
-    render(<Today api={{ ...api, live: null }} />);
-    fireEvent.click(screen.getByRole('button', { name: '录入昨晚的睡眠' }));
+    render(<SleepEntry api={{ ...api, live: null }} />);
+    fireEvent.click(screen.getByRole('button', { name: '记录睡眠' }));
     const dialog = screen.getByRole('dialog');
     const wakeInput = within(dialog).getByLabelText('或者手动选起床时间') as HTMLInputElement;
     const sleepInput = within(dialog).getByLabelText(/入睡时间/) as HTMLInputElement;
@@ -271,8 +272,8 @@ describe('feature UI and application boundary', () => {
 
   it('submits a manually selected cross-midnight sleep onset with the derived duration', async () => {
     const { api } = fakeApi();
-    render(<Today api={{ ...api, live: null }} />);
-    fireEvent.click(screen.getByRole('button', { name: '录入昨晚的睡眠' }));
+    render(<SleepEntry api={{ ...api, live: null }} />);
+    fireEvent.click(screen.getByRole('button', { name: '记录睡眠' }));
     const dialog = screen.getByRole('dialog');
     const wakeInput = within(dialog).getByLabelText('或者手动选起床时间') as HTMLInputElement;
     const sleepInput = within(dialog).getByLabelText(/入睡时间/) as HTMLInputElement;
@@ -295,8 +296,8 @@ describe('feature UI and application boundary', () => {
 
   it('rejects invalid manual sleep times and restores duration mode with one click', async () => {
     const { api } = fakeApi();
-    render(<Today api={{ ...api, live: null }} />);
-    fireEvent.click(screen.getByRole('button', { name: '录入昨晚的睡眠' }));
+    render(<SleepEntry api={{ ...api, live: null }} />);
+    fireEvent.click(screen.getByRole('button', { name: '记录睡眠' }));
     const dialog = screen.getByRole('dialog');
     const wakeInput = within(dialog).getByLabelText('或者手动选起床时间') as HTMLInputElement;
     const sleepInput = within(dialog).getByLabelText(/入睡时间/) as HTMLInputElement;
@@ -361,8 +362,8 @@ describe('feature UI and application boundary', () => {
 
   it('rejects a manual sleep onset that overlaps the last recorded activity', async () => {
     const { api } = fakeApi();
-    render(<Today api={{ ...api, live: null }} />);
-    fireEvent.click(screen.getByRole('button', { name: '录入昨晚的睡眠' }));
+    render(<SleepEntry api={{ ...api, live: null }} />);
+    fireEvent.click(screen.getByRole('button', { name: '记录睡眠' }));
     const dialog = screen.getByRole('dialog');
     const wakeInput = within(dialog).getByLabelText('或者手动选起床时间') as HTMLInputElement;
     const sleepInput = within(dialog).getByLabelText(/入睡时间/) as HTMLInputElement;

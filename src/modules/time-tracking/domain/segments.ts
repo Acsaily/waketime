@@ -1,5 +1,5 @@
 import type { Cycle, Segment, UnconfirmedInterval } from './model';
-import { knownDuration, normalizeAttribution } from './attribution';
+import { knownDuration, normalizeAttribution, unionWithin, durationOf } from './attribution';
 import {
   categoryName,
   defaultCategories,
@@ -120,21 +120,36 @@ export interface CycleSummary {
   categoryMs: Record<string, number>;
 }
 export function summarizeCycle(cycle: Cycle, nowMs: number): CycleSummary {
-  const { end, unknownSpans, unknownMs } = normalizeAttribution(
-    cycle,
-    cycle.unknownIntervals ?? [],
-    nowMs,
+  return summarizeCycleWindow(cycle, nowMs);
+}
+
+/** Calendar windows constrain attribution only; never re-anchor the cycle's safety limit. */
+export function summarizeCycleWindow(
+  cycle: Cycle,
+  nowMs: number,
+  window?: { startAtMs: number; endAtMs: number },
+): CycleSummary {
+  const attribution = normalizeAttribution(cycle, cycle.unknownIntervals ?? [], nowMs);
+  const windowStart = window?.startAtMs ?? -Infinity;
+  const windowEnd = window?.endAtMs ?? Infinity;
+  const start = Math.max(attribution.start, windowStart);
+  const end = Math.min(attribution.end, windowEnd);
+  const unknownSpans = unionWithin(attribution.unknownSpans, start, end);
+  const unknownMs = durationOf(unknownSpans);
+  const mainSleepMs = Math.max(
+    0,
+    Math.min(cycle.wakeAtMs, window ? Math.min(nowMs, windowEnd) : Infinity) -
+      Math.max(cycle.sleepAtMs, windowStart),
   );
-  const mainSleepMs = Math.max(0, cycle.wakeAtMs - cycle.sleepAtMs);
   let napMs = 0,
     classifiedMs = 0;
   const categoryMs: Record<string, number> = Object.create(null);
   // 正常记录不重叠。防御异常旧数据：按时间顺序裁掉已计算区间，保证分类不重复计时。
-  let cursor = cycle.wakeAtMs;
+  let cursor = start;
   for (const s of [...(cycle.session?.segments ?? [])].sort((a, b) => a.startAtMs - b.startAtMs)) {
-    const start = Math.max(cursor, cycle.wakeAtMs, s.startAtMs);
-    const stop = Math.max(start, Math.min(end, s.endAtMs || end));
-    const duration = knownDuration(start, stop, unknownSpans);
+    const from = Math.max(cursor, s.startAtMs);
+    const stop = Math.max(from, Math.min(end, s.endAtMs || end));
+    const duration = knownDuration(from, stop, unknownSpans);
     const category = categoryOf(s);
     if (category === 'sleep') napMs += duration;
     else if (category !== 'unclassified') {
@@ -143,7 +158,7 @@ export function summarizeCycle(cycle: Cycle, nowMs: number): CycleSummary {
     }
     cursor = Math.max(cursor, stop);
   }
-  const awakeMs = Math.max(0, end - cycle.wakeAtMs - napMs - unknownMs);
+  const awakeMs = Math.max(0, end - start - napMs - unknownMs);
   categoryMs.unclassified = Math.max(0, awakeMs - classifiedMs);
   return {
     mainSleepMs,

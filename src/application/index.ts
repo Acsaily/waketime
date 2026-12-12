@@ -6,6 +6,7 @@ export type {
   AppSnapshot,
   ExportKind,
   NewSleepInput,
+  NextDayReview,
 } from './createApplication';
 export type {
   ApplicationDeps,

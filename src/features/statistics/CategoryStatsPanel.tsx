@@ -212,7 +212,7 @@ function PendingCard({
         <span className="small muted">{formatHuman(totalMs)}</span>
       </div>
       <p className="hint">
-        开启第二天时，最后一次计次到入睡的时段会自动归到这里。分配后会从「睡前时间」移到你选的分类，历史与统计同步更新。
+        记录睡眠后，入睡前尚未分类的计时尾段会归到这里。分配后会从「睡前时间」移到你选的分类，历史与统计同步更新。
       </p>
       <div className="pending-list">
         {rows.slice(0, 6).map((row) => {
@@ -366,9 +366,7 @@ export function CategoryStatsPanel({
             ；睡眠和清醒为已知合计。
           </p>
         )}
-        <p className="tiny">
-          按起床日归档；补觉和主睡眠不计入分类。{period.ongoing ? '本期仍在进行。' : ''}
-        </p>
+        <p className="tiny">清醒分类不含补觉和主睡眠。{period.ongoing ? '本期仍在进行。' : ''}</p>
       </section>
 
       {pending.length ? (

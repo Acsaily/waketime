@@ -8,6 +8,7 @@ export type {
   DayResolution,
 } from './domain/model';
 export { planReconstruction } from './domain/reconstruction';
+export { cutForNextDay, type NextDayConflict } from './domain/nextDay';
 export type { SleepBackfillInput } from './domain/reconstruction';
 export {
   normalizeAttribution,
@@ -15,6 +16,7 @@ export {
   unionWithin,
   durationOf,
   knownDuration,
+  type TimeSpan,
 } from './domain/attribution';
 export type { CycleTimes, CycleDerived, SleepInputError, TimerDisplay } from './domain/time';
 export {
@@ -47,6 +49,7 @@ export {
   editSegment,
   mergeAdjacentSegments,
   summarizeCycle,
+  summarizeCycleWindow,
   sanitizeSegments,
 } from './domain/segments';
 export type { SegmentSnapshot, SplitInput } from './domain/splitSegments';

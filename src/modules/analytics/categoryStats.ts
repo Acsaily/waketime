@@ -246,6 +246,15 @@ export function buildCategoryPeriod(
   nowMs: number,
   dayTotals: Map<string, CategoryDayTotal> = buildCategoryDayTotals(days, nowMs),
 ): CategoryPeriod {
+  return buildCategoryPeriodFromTotals(dayTotals, mode, anchorMs, nowMs);
+}
+
+export function buildCategoryPeriodFromTotals(
+  dayTotals: Map<string, CategoryDayTotal>,
+  mode: StatsMode,
+  anchorMs: number,
+  nowMs: number,
+): CategoryPeriod {
   let startMs: number;
   let endMs: number;
   let label: string;
