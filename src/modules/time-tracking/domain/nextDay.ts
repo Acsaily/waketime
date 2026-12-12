@@ -29,6 +29,7 @@ export function cutForNextDay(old: Cycle, nextId: string, sleep: CycleTimes, now
       !old.reviewBoundary?.blockedDuringNap &&
       u.endAtMs === null &&
       u.startAtMs === old.reviewBoundary?.blockedAtMs &&
+      u.startAtMs === old.reviewBoundary.limitAtMs &&
       u.reason === 'missed-recording',
   );
   const recordConflict = (s: Segment) =>
@@ -80,6 +81,7 @@ export function cutForNextDay(old: Cycle, nextId: string, sleep: CycleTimes, now
         (!s.endAtMs || s.origin === 'inferred' || s.origin === 'system-gap');
       if (
         category === 'sleep' ||
+        s.backfilled ||
         s.splitFromId ||
         explicitlyConfirmed ||
         (parts.length === 0 && !stopwatchOnly)
@@ -102,7 +104,7 @@ export function cutForNextDay(old: Cycle, nextId: string, sleep: CycleTimes, now
     // The prior cycle's missed-sleep cutoff is not a new-cycle pause. Other
     // unknown intervals (including a real gap) still own their surviving time.
     if (u === automaticCutoff && start < u.startAtMs) continue;
-    if ((u.endAtMs ?? now) > end)
+    if ((u.endAtMs ?? now) > Math.max(end, u.startAtMs))
       nextUnknown.push({
         ...u,
         cycleId: nextId,

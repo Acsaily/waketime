@@ -79,8 +79,9 @@ export function Stats({ api }: { api: AppApi }) {
   );
 
   const dayTotals = useMemo(
-    () => buildCalendarDayTotals(cycles, nowMinute, data.unknownIntervals),
-    [cycles, nowMinute, data.unknownIntervals],
+    () =>
+      buildCalendarDayTotals(cycles, nowMinute, data.unknownIntervals, undefined, data.activities),
+    [cycles, nowMinute, data.unknownIntervals, data.activities],
   );
   const calendarMinute = Math.floor(now / 60_000) * 60_000;
   const period = useMemo(

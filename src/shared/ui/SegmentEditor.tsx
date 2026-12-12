@@ -35,6 +35,7 @@ export function SegmentEditor({
   onSplit,
   categories,
   onFeedback,
+  onCorrect,
 }: {
   segment: Segment;
   segments: Segment[];
@@ -42,6 +43,7 @@ export function SegmentEditor({
   quickNotes: string[];
   title?: string;
   onClose: () => void;
+  onCorrect?: () => void;
   onSave: (patch: Details) => Promise<void>;
   onMerge: (firstId: string, secondId: string, category: CategoryId) => Promise<void>;
   onSplit: (input: SplitInput) => Promise<void>;
@@ -121,6 +123,11 @@ export function SegmentEditor({
         {' · '}
         {formatHuman(Math.max(0, (current?.endAtMs || now) - segment.startAtMs))}
       </p>
+      {onCorrect && !splitting && (
+        <button className="btn block" disabled={busy || dirty || !current} onClick={onCorrect}>
+          更正时间或撤销补记
+        </button>
+      )}
       {!current ? (
         <p className="error" role="alert">
           这一段已被其他操作更改或合并，请关闭后重新选择。

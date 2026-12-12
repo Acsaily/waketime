@@ -7,6 +7,18 @@ export type {
   ReviewBoundary,
   DayResolution,
 } from './domain/model';
+export {
+  changeActivity,
+  boundDetached,
+  observedCycle,
+  resumeCycle,
+  reviewCycle,
+  resumeProblem,
+  LIMIT_REACHED,
+  assignActivities,
+  overlapMessage,
+  type ActivityInput,
+} from './domain/activity';
 export { planReconstruction } from './domain/reconstruction';
 export { cutForNextDay, type NextDayConflict } from './domain/nextDay';
 export type { SleepBackfillInput } from './domain/reconstruction';

@@ -63,6 +63,10 @@ public final class TimerMath {
             long end = Math.min(nowMs, u.isNull("endAtMs") ? nowMs : u.optLong("endAtMs"));
             if (end > start) spans.add(new long[] { start, end });
         }
+        if (TimerState.STATUS_ENDED.equals(state.status) && "active".equals(state.lifecycle)) {
+            long stopped = ReviewPolicy.lastFact(state);
+            if (nowMs > stopped) spans.add(new long[]{stopped, nowMs});
+        }
         return spans;
     }
 
@@ -85,7 +89,7 @@ public final class TimerMath {
         long spanMs = Math.max(0L, effective - state.wakeAtMs);
         // Legacy sleep-only overlap retains the old arithmetic; when unknown
         // attribution exists, its union with sleep must not be double deducted.
-        if (state.unknownIntervals.length() == 0) return Math.max(0L, spanMs - napMsAt(state, effective));
+        if (state.unknownIntervals.length() == 0 && !TimerState.STATUS_ENDED.equals(state.status)) return Math.max(0L, spanMs - napMsAt(state, effective));
         java.util.List<long[]> excluded = unknownSpans(state, effective);
         for (TimerState.Segment segment : state.segments) {
             if (!TimerState.CATEGORY_SLEEP.equals(segment.category)) continue;

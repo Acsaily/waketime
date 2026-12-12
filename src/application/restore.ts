@@ -9,6 +9,7 @@ import {
   computeCycle,
   closeForNextSleep,
   validUnknownIntervals,
+  uniqueCycleId,
   type Cycle,
   type Segment,
   type UnconfirmedInterval,
@@ -25,6 +26,7 @@ export interface RestoreBackup {
   complete?: boolean;
   timerState?: LiveState;
   schemaVersion?: number;
+  activities?: AppData['activities'];
   unknownIntervals?: AppData['unknownIntervals'];
   dayResolutions?: AppData['dayResolutions'];
 }
@@ -133,6 +135,7 @@ export function readRestoreBackup(
     schemaVersion: metadata.schemaVersion,
     ...(capturedAtMs ? { capturedAtMs } : {}),
     ...(full ? { complete: true, timerState: metadata.timerState } : {}),
+    ...(parsed.activities ? { activities: parsed.activities } : {}),
     ...(parsed.unknownIntervals ? { unknownIntervals: parsed.unknownIntervals } : {}),
     ...(parsed.dayResolutions ? { dayResolutions: parsed.dayResolutions } : {}),
     ...(!full && (hasScope || legacySingleCycle) ? { partial: true } : {}),
@@ -156,6 +159,18 @@ export function categoryConflicts(
   });
 }
 
+// A previous partial fill may already have left :not-resumed on a closed piece.
+// Android requires distinct IDs across segments and unknowns in the same cycle.
+function detachedTailId(c: Cycle) {
+  return (
+    c.unknownIntervals?.find((u) => u.endAtMs === null)?.id ??
+    uniqueCycleId(`${c.id}:not-resumed`, [
+      ...(c.session?.segments ?? []),
+      ...(c.unknownIntervals ?? []),
+    ])
+  );
+}
+
 /** 先在隔离对象中完成校验和冲突处理，调用方安全写盘后才发布。 */
 export function buildRestoredData(
   current: AppData,
@@ -163,6 +178,7 @@ export function buildRestoredData(
   mode: RestoreMode,
   resolutions: CategoryResolutions = {},
   protectedCycleId?: string,
+  sameId: 'local' | 'backup' = 'backup',
 ): AppData {
   if (mode === 'overwrite' && backup.partial) {
     throw new Error('局部导出的记录只能合并恢复；覆盖恢复请使用全量备份');
@@ -188,7 +204,11 @@ export function buildRestoredData(
     ).map((c) => [c.id, c]),
   );
   for (const cycle of backup.cycles) {
-    if (cycle.id === protectedCycleId) continue;
+    if (
+      cycle.id === protectedCycleId ||
+      (mode === 'merge' && sameId === 'local' && map.has(cycle.id))
+    )
+      continue;
     // Imported open history has no local runtime authority. Retain the original
     // boundary/notes and limit projections to observed backup time.
     if (
@@ -202,36 +222,61 @@ export function buildRestoredData(
           cycle.wakeAtMs,
           ...(cycle.session?.segments ?? []).map((s) => s.endAtMs || s.startAtMs),
           Math.min(
-            backup.capturedAtMs ?? cycle.wakeAtMs,
+            cycle.session?.status === 'ended'
+              ? Math.max(
+                  cycle.wakeAtMs,
+                  ...(cycle.unknownIntervals ?? []).map((u) => u.endAtMs ?? u.startAtMs),
+                )
+              : (backup.capturedAtMs ?? cycle.wakeAtMs),
             cycle.reviewBoundary?.limitAtMs ?? cycle.wakeAtMs + DAY_MS,
           ),
         ),
       );
       map.set(cycle.id, {
         ...cycle,
+        ...(backup.partial ? { flags: [...new Set([...cycle.flags, 'history_only'])] } : {}),
         lifecycle: 'needs-review',
         unknownIntervals: [
           ...(cycle.unknownIntervals ?? []).filter((u) => u.endAtMs !== null),
           {
-            id: `${cycle.id}:not-resumed`,
+            id: detachedTailId(cycle),
             cycleId: cycle.id,
             startAtMs: limit,
             endAtMs: null,
-            reason: 'migration-gap',
+            reason: backup.timerState?.clockAnomaly
+              ? 'clock-uncertain'
+              : (cycle.unknownIntervals?.find((u) => u.endAtMs === null)?.reason ??
+                'migration-gap'),
           },
         ],
       });
     } else map.set(cycle.id, cycle);
   }
   const cycles = [...map.values()].sort((a, b) => b.wakeAtMs - a.wakeAtMs);
+  const activities = [
+    ...new Map(
+      [...(backup.activities ?? []), ...(mode === 'merge' ? (current.activities ?? []) : [])].map(
+        (s) => [s.id, s],
+      ),
+    ).values(),
+  ].sort((a, b) => a.startAtMs - b.startAtMs);
+  if (
+    activities.some(
+      (s, i) =>
+        (i > 0 && activities[i - 1].endAtMs > s.startAtMs) ||
+        cycles.some((c) => c.sleepAtMs < s.endAtMs && (c.closedAtMs ?? Infinity) > s.startAtMs),
+    )
+  )
+    throw Error('独立活动与恢复记录重叠，请先核对时间');
   return {
     ...current,
+    ...(activities.length || current.activities ? { activities } : {}),
     settings: {
       ...current.settings,
-      categories: completeCategories(
-        categories,
-        cycles.flatMap((c) => c.session?.segments ?? []),
-      ),
+      categories: completeCategories(categories, [
+        ...cycles.flatMap((c) => c.session?.segments ?? []),
+        ...activities,
+      ]),
     },
     cycles,
     ...(backup.unknownIntervals
@@ -487,7 +532,14 @@ export function previewRestore(
     throw new Error('局部文件不可接续或替换本机周期');
   const before = current;
   const freshest = live && active ? applyLiveState(current, live, asOfMs) : current;
-  const candidate = buildRestoredData(freshest, backup, intent.historyMode, resolutions, active);
+  const candidate = buildRestoredData(
+    freshest,
+    backup,
+    intent.historyMode,
+    resolutions,
+    active,
+    'local',
+  );
   const plan: RestorePlan = {
     before,
     checkpoint: freshest,
@@ -512,11 +564,12 @@ export function previewRestore(
       unknownIntervals: [
         ...(local.unknownIntervals ?? []).filter((u) => u.endAtMs !== null),
         {
-          id: `${local.id}:not-resumed`,
+          id: detachedTailId(local),
           cycleId: local.id,
           startAtMs: boundary,
           endAtMs: null,
-          reason: 'migration-gap',
+          reason:
+            local.unknownIntervals?.find((u) => u.endAtMs === null)?.reason ?? 'migration-gap',
         },
       ],
     };
@@ -565,7 +618,9 @@ export function previewRestore(
     choice.localConflict !== 'backup' &&
     !(
       matching.lifecycle === 'needs-review' &&
-      matching.unknownIntervals?.some((u) => u.id === `${source.id}:not-resumed`) &&
+      matching.unknownIntervals?.some(
+        (u) => u.endAtMs === null && u.id === `${source.id}:not-resumed`,
+      ) &&
       JSON.stringify(matching.session) === JSON.stringify(source.session)
     )
   )
@@ -721,7 +776,9 @@ export function previewRestore(
       choice.knownThroughMs > asOfMs)
   )
     throw new Error('人工确认边界不合法');
-  const knownUntil = choice.knownThroughMs ?? (clockUncertain ? lastFact : (captured ?? lastFact));
+  const knownUntil =
+    choice.knownThroughMs ??
+    (clockUncertain || source.session.status === 'ended' ? lastFact : (captured ?? lastFact));
   const limit = source.reviewBoundary?.limitAtMs ?? source.wakeAtMs + DAY_MS;
   const gap = asOfMs - knownUntil;
   const quick = Boolean(

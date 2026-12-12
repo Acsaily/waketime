@@ -8,7 +8,14 @@ import {
   startOfWeekMs,
   wakeDateOf,
 } from '../modules/analytics/index';
-import { formatHuman, summarizeCycle, type Cycle } from '../modules/time-tracking/index';
+import { categoryPath } from '../modules/classification/index';
+import {
+  formatDateTime,
+  categoryOf,
+  formatHuman,
+  summarizeCycle,
+  type Cycle,
+} from '../modules/time-tracking/index';
 import { buildBackupJson, buildDayTxt } from './exportFormat';
 import { buildPdfBlocks } from './pdfDoc';
 import type { AppData, Settings } from './recordCodec';
@@ -46,7 +53,7 @@ export function previewPeriod(
   cycles: Cycle[],
   range: DateRange,
   nowMs: number,
-  attribution: Pick<AppData, 'unknownIntervals' | 'dayResolutions'> = {},
+  attribution: Pick<AppData, 'unknownIntervals' | 'dayResolutions' | 'activities'> = {},
 ) {
   const { startDate, endDate } = range;
   if (!validDate(startDate) || !validDate(endDate)) throw new Error('请选择有效的起止日期');
@@ -57,6 +64,12 @@ export function previewPeriod(
       return c.wakeAtMs <= nowMs && day >= startDate && day <= endDate;
     })
     .sort((a, b) => a.wakeAtMs - b.wakeAtMs);
+  const activities = (attribution.activities ?? []).filter(
+    (s) =>
+      s.endAtMs <= nowMs &&
+      dateKeyOfMs(s.startAtMs) >= startDate &&
+      dateKeyOfMs(s.startAtMs) <= endDate,
+  );
   let totalSleepMs = 0;
   let awakeMs = 0;
   let unknownMs = 0;
@@ -72,6 +85,7 @@ export function previewPeriod(
     attribution.dayResolutions ?? [],
     range,
     nowMs,
+    attribution.activities,
   ).map(({ cycles: wakeCycles, ...record }) => ({
     ...record,
     cycleIds: wakeCycles.map((c) => c.id),
@@ -80,7 +94,9 @@ export function previewPeriod(
     (d) => d.status === 'missing' || d.status === 'partial',
   ).length;
   return {
+    activities,
     hasInformation:
+      activities.length > 0 ||
       selected.length > 0 ||
       missingDays > 0 ||
       dailyCoverage.some((d) => d.status !== 'future' && (d.unknownMs > 0 || d.disposition)),
@@ -106,7 +122,7 @@ export function buildPeriodExport(
   settings: Settings,
   range: DateRange,
   nowMs: number,
-  attribution: Pick<AppData, 'unknownIntervals' | 'dayResolutions'> = {},
+  attribution: Pick<AppData, 'unknownIntervals' | 'dayResolutions' | 'activities'> = {},
 ): { filename: string; text: string } | { filename: string; blocks: PdfBlock[] } {
   const preview = previewPeriod(cycles, range, nowMs, attribution);
   const selected = preview.cycles;
@@ -123,6 +139,10 @@ export function buildPeriodExport(
       (d) =>
         `${d.dateKey} ${d.status === 'missing' ? '待补录' : '部分记录'}${d.disposition ? (d.disposition === 'deferred' ? '（暂不补录）' : '（无法确认）') : ''}${d.unknownMs ? `；自然日待确认 ${formatHuman(d.unknownMs)}` : ''}${d.covered && !d.cycleIds.length ? '；有跨日已知记录' : ''}`,
     );
+  const extra = preview.activities.map(
+    (s) =>
+      `独立活动（按开始日）：${formatDateTime(s.startAtMs)} – ${formatDateTime(s.endAtMs)} · ${categoryPath(categoryOf(s), settings.categories)} ${s.note}`,
+  );
   if (kind === 'json') {
     const payload = JSON.parse(buildBackupJson(selected, settings, now, 'range', attribution));
     const { dailyCoverage } = preview;
@@ -131,6 +151,7 @@ export function buildPeriodExport(
       text: JSON.stringify(
         {
           ...payload,
+          ...(preview.activities.length ? { activities: preview.activities } : {}),
           exportScope: 'range',
           exportRange: { ...range, by: 'wakeDate' },
           dailyCoverage,
@@ -149,6 +170,7 @@ export function buildPeriodExport(
         note,
         coverageNote,
         ...gaps,
+        ...extra,
         ...selected.map((c) =>
           buildDayTxt(c, selected, settings.categories, now, 'range', attribution),
         ),
@@ -161,7 +183,7 @@ export function buildPeriodExport(
       { kind: 'para', text: summary },
       { kind: 'para', text: note },
       { kind: 'para', text: coverageNote },
-      ...gaps.map((text): PdfBlock => ({ kind: 'para', text })),
+      ...[...gaps, ...extra].map((text): PdfBlock => ({ kind: 'para', text })),
       ...selected.flatMap((c) =>
         buildPdfBlocks(c, selected, settings.categories, now, 'range', attribution),
       ),

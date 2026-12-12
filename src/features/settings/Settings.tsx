@@ -220,7 +220,7 @@ export function Settings({ api }: { api: AppApi }) {
       setResolutions({});
       setPendingRestore(backup);
       if (backup.partial) return `读取到 ${backup.cycles.length} 个周期。局部导出只能合并恢复。`;
-      return `读取到 ${backup.cycles.length} 个周期、${backup.categories.length} 个分类，请确认分类冲突并选择恢复方式`;
+      return `读取到 ${backup.cycles.length} 个周期、${backup.activities?.length ?? 0} 段独立活动、${backup.categories.length} 个分类，请确认分类冲突并选择恢复方式`;
     });
 
   const applyRestore = (mode: 'overwrite' | 'merge') => {
@@ -232,6 +232,11 @@ export function Settings({ api }: { api: AppApi }) {
       return;
     void perform('data', async () => {
       const count = pendingRestore.cycles.length;
+      const kept =
+        mode === 'merge'
+          ? pendingRestore.cycles.filter((c) => api.data.cycles.some((local) => local.id === c.id))
+              .length
+          : 0;
       if (resumeId) {
         const localConflict =
           resumeId !== ':none' &&
@@ -268,7 +273,7 @@ export function Settings({ api }: { api: AppApi }) {
       }
       await api.restore(pendingRestore, mode, resolutions);
       setPendingRestore(null);
-      return `已${mode === 'overwrite' ? '覆盖' : '合并'}恢复 ${count} 个周期及分类目录；本机通知与常用备注设置未改动，当前原生活动周期保留`;
+      return `已${mode === 'overwrite' ? '覆盖' : '合并'}恢复 ${count} 个周期及分类目录；${kept ? `其中 ${kept} 个同 ID 周期保留本机版本；` : ''}本机通知与常用备注设置未改动，当前原生活动周期保留`;
     });
   };
 
@@ -536,7 +541,7 @@ export function Settings({ api }: { api: AppApi }) {
           <div className="restore-preview">
             <p className="hint">
               备份：{pendingRestore.cycles.length} 个周期，{pendingRestore.categories.length}{' '}
-              个分类。默认保留本机当前周期；历史开放记录不会自动接续。
+              个分类。合并时同 ID 保留本机记录。符合接续条件的周期可在今日开始计时。
               {pendingRestore.capturedAtMs
                 ? ` 备份时刻：${new Date(pendingRestore.capturedAtMs).toLocaleString()}`
                 : ' 备份时刻未知。'}
@@ -889,8 +894,8 @@ export function Settings({ api }: { api: AppApi }) {
         </p>
         <p className="tiny">
           参考截止 = 本周期主睡眠开始 + 24 小时，补觉不会顺延截止。总睡眠 = 主睡眠 +
-          补觉；实际清醒不含补觉，包含暂停空档。清醒预算 = 24 小时减总睡眠，最少为
-          0。倒计时只是参考，不强制作息。
+          补觉；实际清醒不含补觉和待确认时间。新暂停空档保留待确认。清醒预算 = 24
+          小时减总睡眠，最少为 0。倒计时只是参考，不强制作息。
         </p>
       </div>
     </div>

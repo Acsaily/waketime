@@ -213,7 +213,7 @@ export function HistoryWeekPanel({
         </div>
         <DriftChart week={active} />
         <p className="history-chart-note">
-          正数（橙）表示比参考截止晚睡，负数（绿）表示提前。浅色带是本周偏移范围；缺下一晚记录显示「—」，不跨日硬算。
+          正数（橙）表示比参考截止晚睡，负数（绿）表示提前。浅色带是本周偏移范围；暂无可比较数据时显示「—」。
         </p>
       </section>
 

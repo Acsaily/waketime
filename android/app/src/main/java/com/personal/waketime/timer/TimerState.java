@@ -36,6 +36,7 @@ public final class TimerState {
         public String note = "";
         public String category = CATEGORY_UNCLASSIFIED;
         public String source = "app";
+        public boolean backfilled;
         public String splitFromId = "";
         public String origin = "legacy";
         public String confirmation = "legacy";
@@ -57,6 +58,7 @@ public final class TimerState {
             o.put("source", source);
             o.put("origin", origin);
             o.put("confirmation", confirmation);
+            if (backfilled) o.put("backfilled", true);
             if (!splitFromId.isEmpty()) o.put("splitFromId", splitFromId);
             return o;
         }
@@ -74,6 +76,7 @@ public final class TimerState {
             s.source = o.optString("source", "app");
             s.origin = o.optString("origin", "legacy");
             s.confirmation = o.optString("confirmation", "legacy");
+            s.backfilled = o.optBoolean("backfilled", false);
             s.splitFromId = o.optString("splitFromId", "");
             return s;
         }

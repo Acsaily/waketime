@@ -1,4 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
+import { DAY_MS } from '../modules/time-tracking/index';
 import type { Application, AppApi } from '../application/index';
 import { application, subscribeForeground } from './runtime';
 
@@ -24,5 +25,16 @@ export function useApp(app: Application = application, onForeground = subscribeF
       }),
     [app, onForeground],
   );
+  const live = snapshot.live;
+  const reached =
+    live &&
+    live.status !== 'idle' &&
+    live.lifecycle !== 'needs-review' &&
+    !live.maintenanceOperationId &&
+    !live.clockAnomaly &&
+    now >= (live.reviewBoundary?.limitAtMs ?? live.wakeAtMs + DAY_MS);
+  useEffect(() => {
+    if (reached) void app.refreshLive();
+  }, [reached, app]);
   return { ...snapshot, ...actions, now };
 }

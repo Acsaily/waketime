@@ -1099,6 +1099,43 @@ public class TimerRepositoryTest {
     }
 
     @Test
+    public void pauseIsUnknownAndLocalBackfillSurvivesNotificationAndRestart() throws Exception {
+        FakeClock clock = new FakeClock(); MemStore store = new MemStore();
+        TimerRepository repo = new TimerRepository(store, clock);
+        long wake = clock.wall, hour = 3_600_000L;
+        repo.startCycle("c", wake - 8 * hour, wake);
+        clock.advance(hour);
+        repo.endSession();
+        clock.advance(3 * hour);
+        TimerState pause = repo.getState();
+        assertEquals(hour, TimerMath.awakeMs(pause, clock.wall));
+        TimerState next = TimerState.fromJson(pause.toJson());
+        next.unknownIntervals.put(gap("a", wake + hour, wake + 2 * hour));
+        next.unknownIntervals.put(gap("b", wake + 3 * hour, clock.wall));
+        TimerState.Segment added = new TimerState.Segment();
+        added.id = "manual"; added.startAtMs = wake + 2 * hour; added.endAtMs = wake + 3 * hour;
+        added.note = "after lunch"; added.backfilled = true; added.origin = "explicit"; added.confirmation = "confirmed";
+        next.segments.add(added);
+        TimerState.Segment tail = new TimerState.Segment();
+        tail.id = "tail"; tail.startAtMs = clock.wall;
+        next.segments.add(tail); next.status = "running"; next.sessionStartedAtMs = clock.wall;
+        repo.replaceStateIfUnchanged(pause.revision, next.toJson(), "local");
+        expectFailure(() -> repo.lap("during", "notification"));
+        repo.finishMaintenance("local");
+        TimerRepository reopened = new TimerRepository(store, clock);
+        clock.advance(hour);
+        TimerState after = reopened.lap("after", "notification");
+        assertTrue(after.segments.get(1).backfilled);
+        assertEquals("after lunch", after.segments.get(1).note);
+        assertEquals("tail", after.segments.get(2).id);
+        assertEquals(3 * hour, TimerMath.awakeMs(after, clock.wall));
+        expectFailure(() -> reopened.replaceStateIfUnchanged(pause.revision, next.toJson(), "retry"));
+        clock.advance(19 * hour);
+        assertEquals("needs-review", reopened.getState().lifecycle);
+        assertEquals(wake + TimerMath.DAY_MS, reopened.getState().limitAtMs);
+    }
+
+    @Test
     public void emptyStateHasNoOpenSegment() {
         TimerRepository repo = new TimerRepository(new MemStore(), new FakeClock());
         TimerState s = repo.getState();

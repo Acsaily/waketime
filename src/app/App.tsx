@@ -20,8 +20,6 @@ export default function App() {
   const [recoveryDismissed, setRecoveryDismissed] = useState(false);
   const api = useApp();
 
-  const activeCycle = api.live !== null && api.live.status !== 'idle' && api.live.cycleId !== '';
-
   return (
     <div className="app-shell">
       <header className="app-header">
@@ -33,7 +31,6 @@ export default function App() {
               day: 'numeric',
               weekday: 'long',
             })}
-            {activeCycle ? ' · 当前周期进行中' : ''}
           </p>
         </div>
         <SleepEntry api={api} />
@@ -72,7 +69,10 @@ export default function App() {
           <button
             key={t.key}
             className={`tab ${tab === t.key ? 'active' : ''}`}
-            onClick={() => setTab(t.key)}
+            onClick={() => {
+              setTab(t.key);
+              window.scrollTo({ top: 0 });
+            }}
           >
             <span className="tab-icon">{t.icon}</span>
             <span>{t.label}</span>

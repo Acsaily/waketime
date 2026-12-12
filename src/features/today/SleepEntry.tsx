@@ -11,6 +11,12 @@ export function SleepEntry({ api }: { api: AppApi }) {
   } | null>(null);
   const activeId =
     api.live && api.live.status !== 'idle' ? api.live.cycleId || undefined : undefined;
+  const latest = [...api.data.cycles].sort((a, b) => b.wakeAtMs - a.wakeAtMs)[0];
+  const localArchive =
+    latest &&
+    (latest.session?.status === 'ended' ||
+      latest.lifecycle === 'needs-review' ||
+      latest.closedAtMs !== null);
   const open = () => {
     const now = Date.now();
     const wake = new Date(now);
@@ -26,9 +32,10 @@ export function SleepEntry({ api }: { api: AppApi }) {
   };
   const save = async (value: SleepFormValue, approved?: NextDayReview) => {
     if (defaults?.cycleId !== activeId) throw new Error('当前作息周期已变化，请关闭表单后重新打开');
-    const review = activeId
-      ? await api.beginNextCycle(value, approved, activeId)
-      : await api.startCycle(value);
+    const review =
+      activeId || localArchive || api.data.activities?.length
+        ? await api.beginNextCycle(value, approved, activeId)
+        : await api.startCycle(value);
     if (!review) setDefaults(null);
     return review;
   };
@@ -44,7 +51,9 @@ export function SleepEntry({ api }: { api: AppApi }) {
           onSave={save}
           initialWake={defaults.wake}
           initialDurationMs={defaults.duration}
-          earliestSleepAtMs={defaults.cycleId ? null : latestRecordedBoundary(api.data.cycles)}
+          earliestSleepAtMs={
+            defaults.cycleId || localArchive ? null : latestRecordedBoundary(api.data.cycles)
+          }
           categories={api.data.settings.categories}
         />
       )}

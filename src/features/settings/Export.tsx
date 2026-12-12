@@ -130,6 +130,11 @@ export function ExportPanel({
             </strong>
           ) : null}
         </div>
+        {Boolean(preview?.activities.length) && (
+          <p className="hint">
+            另有 {preview?.activities.length} 段独立活动，按开始日随范围导出，不计入周期统计。
+          </p>
+        )}
         <div id="period-range-feedback">
           {invalid ? (
             <p className="error" role="alert">
@@ -187,7 +192,7 @@ export function ExportPanel({
             disabled={disabled}
             onClick={() =>
               onExport(() =>
-                selected
+                selected && !(choices.length === 1 && preview?.activities.length)
                   ? api.exportRecords(kind, selected.id, api.now)
                   : api.exportPeriod(kind, range, api.now),
               )

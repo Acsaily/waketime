@@ -4,6 +4,8 @@ import {
   unionWithin,
   durationOf,
   type Cycle,
+  type Segment,
+  categoryOf,
   type UnconfirmedInterval,
   type TimeSpan,
 } from '../time-tracking/index';
@@ -16,6 +18,7 @@ export function buildCalendarDayTotals(
   nowMs: number,
   unknown: readonly UnconfirmedInterval[] = [],
   onlyDay?: number,
+  activities: readonly Segment[] = [],
 ): Map<string, CategoryDayTotal> {
   const result = new Map<string, CategoryDayTotal>();
   const unknownByDay = new Map<string, TimeSpan[]>();
@@ -59,6 +62,14 @@ export function buildCalendarDayTotals(
         addUnknown(key, Math.max(span.startAtMs, startAtMs), Math.min(span.endAtMs, endAtMs));
     });
   }
+  for (const s of activities)
+    eachDay(s.startAtMs, s.endAtMs, (key, from, to) => {
+      const total = totalFor(key),
+        id = categoryOf(s),
+        ms = Math.min(nowMs, to, s.endAtMs) - Math.max(from, s.startAtMs);
+      total.totalMs += ms;
+      total.categoryMs[id] = (total.categoryMs[id] ?? 0) + ms;
+    });
   for (const u of unknown)
     eachDay(u.startAtMs, u.endAtMs ?? nowMs, (key, from, to) => {
       addUnknown(key, Math.max(from, u.startAtMs), Math.min(to, u.endAtMs ?? nowMs, nowMs));

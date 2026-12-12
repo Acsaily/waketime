@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { applyLiveState, defaultData } from '../../src/application/index';
 import type { AppData, LiveState } from '../../src/application/index';
 
 const at = (time: string) => Date.parse(`2026-11-18T${time}:00+08:00`);
@@ -118,6 +119,12 @@ async function openNextDay(
                   : []),
               ],
   };
+  await bridge(page, initial);
+  await page.goto('/');
+  if (mode !== 'midnight') await page.getByRole('button', { name: '记录睡眠' }).click();
+  return page.getByRole('dialog');
+}
+async function bridge(page: Page, initial: LiveState) {
   await page.addInitScript((initial) => {
     const key = 'native:timer';
     if (!localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify(initial));
@@ -127,7 +134,14 @@ async function openNextDay(
       return state;
     };
     const plugins = {
-      WakeTimer: ['getState', 'startCycle', 'replaceStateIfUnchanged', 'finishMaintenance', 'lap'],
+      WakeTimer: [
+        'getDeviceInfo',
+        'getState',
+        'startCycle',
+        'replaceStateIfUnchanged',
+        'finishMaintenance',
+        'lap',
+      ],
       Filesystem: ['readFile', 'writeFile', 'mkdir', 'readdir', 'deleteFile'],
       App: ['addListener', 'removeListener'],
     };
@@ -145,6 +159,8 @@ async function openNextDay(
         nativePromise: async (plugin: string, method: string, args: Record<string, unknown>) => {
           if (plugin === 'WakeTimer') {
             const state = get();
+            if (method === 'getDeviceInfo')
+              return { sdkInt: 36, model: 'synthetic', notificationsGranted: false };
             if (method === 'getState') return state;
             if (method === 'startCycle') {
               const wakeAtMs = Number(args.wakeAtMs);
@@ -253,9 +269,6 @@ async function openNextDay(
       },
     });
   }, initial);
-  await page.goto('/');
-  if (mode !== 'midnight') await page.getByRole('button', { name: '记录睡眠' }).click();
-  return page.getByRole('dialog');
 }
 
 test.describe('opening the next day when recorded activity overlaps main sleep', () => {
@@ -585,5 +598,240 @@ test.describe('opening the next day when recorded activity overlaps main sleep',
     expect(checkpoint.cycles[0].session?.segments.find((s) => s.id === 'appointment')?.note).toBe(
       '更新的约定事项',
     );
+  });
+});
+
+test.describe('local activity recovery', () => {
+  test.use({
+    viewport: { width: 360, height: 800 },
+    timezoneId: 'Asia/Shanghai',
+    reducedMotion: 'reduce',
+  });
+  const idle: LiveState = {
+    cycleId: '',
+    sessionId: '',
+    wakeAtMs: 0,
+    sleepAtMs: 0,
+    targetAtMs: 0,
+    sessionStartedAtMs: 0,
+    status: 'idle',
+    clockAnomaly: false,
+    notificationsEnabled: false,
+    revision: 5,
+    segments: [],
+  };
+  const hour = 3600000,
+    wake = at('00:00') - 14 * hour,
+    last = wake + 2.25 * hour + 27123,
+    now = at('01:20');
+  const paused: LiveState = {
+    ...idle,
+    cycleId: 'yesterday',
+    sessionId: 'old',
+    wakeAtMs: wake,
+    sleepAtMs: wake - 8 * hour,
+    targetAtMs: wake + 16 * hour,
+    sessionStartedAtMs: wake,
+    status: 'ended',
+    lifecycle: 'active',
+    reviewBoundary: { limitAtMs: wake + 24 * hour, confirmations: [] },
+    segments: [segment('morning', 1, wake, last, 'work', '上午')],
+    unknownIntervals: [
+      { id: 'u', cycleId: 'yesterday', startAtMs: last, endAtMs: now, reason: 'migration-gap' },
+    ],
+  };
+  for (const mode of ['history', 'start', 'resume'] as const)
+    test(`import ${mode} then edit both dates`, async ({ page }, info) => {
+      await page.clock.setFixedTime(now);
+      await bridge(page, idle);
+      await page.goto('/');
+      await page.getByRole('button', { name: '设置' }).click();
+      const full = {
+        ...applyLiveState(defaultData(), paused, now),
+        timerState: paused,
+        exportScope: 'full',
+        capturedAtMs: now,
+      };
+      await page.locator('input[type=file]').setInputFiles({
+        name: 'synthetic.json',
+        mimeType: 'application/json',
+        buffer: Buffer.from(JSON.stringify(full)),
+      });
+      if (mode === 'resume') await page.getByLabel('接续备份周期').selectOption('yesterday');
+      await page.getByRole('button', { name: '合并恢复' }).click();
+      if (mode === 'resume') await page.getByRole('button', { name: '保留空档未知并接续' }).click();
+      await expect(page.getByRole('button', { name: '合并恢复' })).toHaveCount(0);
+      expect((await readNative(page)).status).toBe(mode === 'resume' ? 'running' : 'idle');
+      const days = async () => {
+        await page.locator('nav').getByRole('button', { name: '历史' }).click();
+        await page.getByRole('tab', { name: '每日明细' }).click();
+        await page.getByRole('button', { name: /11月17日，/ }).click();
+      };
+      const dialog = page.getByRole('dialog');
+      const today = page.getByRole('button', { name: '今日', exact: false });
+      const start = async () => {
+        await today.click();
+        await page.screenshot({ path: info.outputPath('idle.png') });
+        await page.getByRole('button', { name: '从现在开始计时' }).click();
+        await expect(page.getByRole('button', { name: '计次', exact: true })).toBeVisible();
+      };
+      await days();
+      if (mode !== 'resume') {
+        await page.getByRole('button', { name: /编辑第 1 段/ }).click();
+        await dialog.getByLabel('备注（可留空）').fill('本机刚改');
+        await dialog.getByRole('button', { name: '保存分类与备注' }).click();
+        await expect(dialog).toHaveCount(0);
+      }
+      if (mode === 'start') {
+        await start();
+        await days();
+      }
+      const gap = page.getByRole('button', { name: /待确认.*补记活动/ });
+      await gap.filter({ hasText: '12:15' }).click();
+      const fill = async (from: string, to: string, note: string) => {
+        await dialog.getByLabel('活动开始').fill(from);
+        await dialog.getByLabel('活动结束').fill(to);
+        await dialog.getByLabel('活动备注').fill(note);
+      };
+      const save = dialog.getByRole('button', { name: '保存活动' });
+      await fill('2026-11-17T12:00', '2026-11-17T16:00', '散步');
+      await save.click();
+      await expect(dialog.getByRole('alert')).toContainText('12:15:27.123');
+      await expect(dialog.getByLabel('活动备注')).toHaveValue('散步');
+      await dialog.getByLabel('活动开始').fill('2026-11-17T14:00');
+      await dialog.getByRole('button', { name: /日常/ }).click();
+      await page.screenshot({ path: info.outputPath('form.png') });
+      await save.click();
+      await expect(dialog).toHaveCount(0);
+      await gap.filter({ hasText: '16:00' }).click();
+      await fill('2026-11-17T23:30', '2026-11-18T00:30', '跨日阅读');
+      await save.click();
+      await expect(dialog).toHaveCount(0);
+      await page.locator('.history-day-card').scrollIntoViewIfNeeded();
+      await page.screenshot({ path: info.outputPath('history.png') });
+      await page.getByRole('button', { name: /11月18日，/ }).click();
+      await expect(page.locator('.history-day-card')).toContainText('跨日阅读');
+      await expect(page.locator('.history-day-card')).toContainText('50m');
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360);
+      if (mode === 'history') await start();
+      else await today.click();
+      await page.reload();
+      await expect(page.getByRole('region', { name: '今日累计' })).toContainText('清醒 30m');
+      await page.screenshot({ path: info.outputPath('running.png') });
+      const native = await readNative(page);
+      expect(native.segments[0]).toMatchObject({
+        id: 'morning',
+        endAtMs: last,
+        note: mode === 'resume' ? '上午' : '本机刚改',
+      });
+      expect(native.segments.at(-1)).toMatchObject({ startAtMs: now, endAtMs: 0 });
+      expect(native.unknownIntervals?.map((u) => [u.startAtMs, u.endAtMs])).toEqual([
+        [last, wake + 4 * hour],
+        [wake + 6 * hour, at('00:00') - hour / 2],
+        [at('00:30'), now],
+      ]);
+      await days();
+      await page.getByText('散步', { exact: true }).click();
+      await dialog.getByRole('button', { name: '更正时间或撤销补记' }).click();
+      await dialog.getByLabel('活动开始').fill('2026-11-17T13:45');
+      await save.click();
+      await expect(dialog).toHaveCount(0);
+      expect((await readNative(page)).segments[1].startAtMs).toBe(wake + 3.75 * hour);
+      await page.getByText('散步', { exact: true }).click();
+      await dialog.getByRole('button', { name: '更正时间或撤销补记' }).click();
+      page.once('dialog', (d) => d.accept());
+      await dialog.getByRole('button', { name: '撤销补记' }).click();
+      await expect(dialog).toHaveCount(0);
+      expect((await readNative(page)).segments.at(-1)?.id).toBe(native.segments.at(-1)?.id);
+    });
+  test('blank dates support direct entry and cancellation; pause uses the real local facts', async ({
+    page,
+  }) => {
+    await page.clock.setFixedTime(now);
+    await bridge(page, idle);
+    await page.goto('/');
+    await page.locator('nav').getByRole('button', { name: '历史' }).click();
+    await page.getByRole('button', { name: /11月17日，/ }).click();
+    await page.getByRole('button', { name: /未计时.*补记活动/ }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel('活动开始').fill('2026-11-17T14:00');
+    await dialog.getByLabel('活动结束').fill('2026-11-17T16:00');
+    await dialog.getByLabel('活动备注').fill('独立记录');
+    await dialog.getByRole('button', { name: '保存活动' }).click();
+    await expect(dialog).toHaveCount(0);
+    await page.getByText('独立记录', { exact: true }).click();
+    await dialog.getByRole('button', { name: '拆分这一段' }).click();
+    await dialog.getByRole('button', { name: /添加分界点/ }).click();
+    await dialog.getByRole('button', { name: '预览拆分结果' }).click();
+    await dialog.getByRole('button', { name: '确认拆分并保存' }).click();
+    await expect(dialog).toHaveCount(0);
+    const data = await readHistory(page);
+    expect(data.activities).toHaveLength(2);
+    expect(data.cycles).toHaveLength(0);
+    expect((await readNative(page)).status).toBe('idle');
+    await page
+      .getByRole('button', { name: /未计时.*补记活动/ })
+      .last()
+      .click();
+    await dialog.getByRole('button', { name: '取消' }).click();
+    expect(await readHistory(page)).toEqual(data);
+  });
+  test('a paused timer can fill an exact fraction then restart once without a new sleep', async ({
+    page,
+  }, info) => {
+    await page.clock.setFixedTime(now);
+    await bridge(page, { ...paused, unknownIntervals: [] });
+    await page.goto('/');
+    await expect(page.getByRole('region', { name: '计时状态' })).toContainText('已暂停');
+    await page.getByRole('button', { name: '继续计时' }).click();
+    await expect(page.getByRole('region', { name: '计时状态' })).toContainText('正在计时');
+    await page.locator('nav').getByRole('button', { name: '历史' }).click();
+    await page.getByRole('tab', { name: '每日明细' }).click();
+    await page.getByRole('button', { name: /11月17日，/ }).click();
+    await page.getByRole('button', { name: /待确认.*补记活动/ }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel('活动结束').fill('2026-11-17T14:00');
+    await dialog.getByRole('button', { name: '保存活动' }).click();
+    await expect(dialog).toHaveCount(0);
+    const native = await readNative(page);
+    expect(native.segments[1].startAtMs).toBe(last);
+    expect(native.segments.at(-1)?.startAtMs).toBe(now);
+    await page.getByRole('button', { name: /11月18日，/ }).click();
+    await page.locator('.history-day-card').scrollIntoViewIfNeeded();
+    await page.screenshot({ path: info.outputPath('adjacent.png') });
+  });
+  test('idle after settlement accepts a real overlapping night once', async ({ page }) => {
+    await page.clock.setFixedTime(at('09:30'));
+    await bridge(page, idle);
+    const data = applyLiveState(
+      defaultData(),
+      {
+        ...paused,
+        unknownIntervals: [],
+        segments: [segment('old', 1, wake, at('08:55'), 'work', '睡前整理')],
+      },
+      at('09:00'),
+    );
+    data.cycles[0].closedAtMs = at('08:55');
+    data.cycles[0].lifecycle = 'closed';
+    await page.addInitScript(
+      (d) => localStorage.setItem('fs:waketime/data.json', JSON.stringify(d)),
+      data,
+    );
+    await page.goto('/');
+    await page.getByRole('button', { name: '记录睡眠' }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel('或者手动选起床时间').fill('2026-11-18T08:15');
+    await dialog.getByLabel(/入睡时间/).fill('2026-11-17T23:45');
+    await dialog.getByRole('button', { name: '保存并开始计时' }).click();
+    await expect(dialog).toHaveCount(0);
+    const { cycles } = await readHistory(page);
+    expect(cycles).toHaveLength(2);
+    expect(cycles[1].session?.segments[0]).toMatchObject({
+      id: 'old',
+      note: '睡前整理',
+      endAtMs: at('00:00') - 900000,
+    });
+    expect(cycles[0].session?.segments[0].startAtMs).toBe(at('08:15'));
   });
 });

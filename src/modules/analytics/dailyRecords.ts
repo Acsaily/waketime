@@ -3,6 +3,7 @@ import {
   unionWithin,
   durationOf,
   type Cycle,
+  type Segment,
   type DayResolution,
   type UnconfirmedInterval,
 } from '../time-tracking/index';
@@ -26,11 +27,13 @@ export function buildDailyRecords(
   resolutions: readonly DayResolution[],
   range: { startDate: string; endDate: string },
   asOfMs: number,
+  activities: readonly Segment[] = [],
 ): DailyRecord[] {
   const today = dateKeyOfMs(asOfMs);
   const earliest =
     [
       ...cycles.filter((c) => c.wakeAtMs <= asOfMs).map((c) => dateKeyOfMs(c.wakeAtMs)),
+      ...activities.filter((s) => s.startAtMs < asOfMs).map((s) => dateKeyOfMs(s.startAtMs)),
       ...unknown.filter((u) => u.startAtMs < asOfMs).map((u) => dateKeyOfMs(u.startAtMs)),
       ...resolutions.filter((r) => r.dateKey <= today).map((r) => r.dateKey),
     ].sort()[0] ?? today;
@@ -50,18 +53,21 @@ export function buildDailyRecords(
       (c) => c.wakeAtMs <= asOfMs && dateKeyOfMs(c.wakeAtMs) === dateKey,
     );
     const observedEnd = Math.min(next, asOfMs);
-    const covered = cycleAttribution.some(({ c, a }) => {
-      if (
-        observedEnd > day &&
-        c.sleepAtMs < observedEnd &&
-        c.wakeAtMs > day &&
-        c.wakeAtMs <= asOfMs
-      )
-        return true;
-      const from = Math.max(day, a.start),
-        to = Math.min(observedEnd, a.end);
-      return to > from && to - from > durationOf(unionWithin(a.unknownSpans, from, to));
-    });
+    const independent = activities.some((s) => s.startAtMs < observedEnd && s.endAtMs > day);
+    const covered =
+      independent ||
+      cycleAttribution.some(({ c, a }) => {
+        if (
+          observedEnd > day &&
+          c.sleepAtMs < observedEnd &&
+          c.wakeAtMs > day &&
+          c.wakeAtMs <= asOfMs
+        )
+          return true;
+        const from = Math.max(day, a.start),
+          to = Math.min(observedEnd, a.end);
+        return to > from && to - from > durationOf(unionWithin(a.unknownSpans, from, to));
+      });
     const unknownMs = durationOf(
       unionWithin(
         [
@@ -78,7 +84,8 @@ export function buildDailyRecords(
         ? 'future'
         : dateKey < earliest
           ? 'not-started'
-          : unknownMs > 0 ||
+          : independent ||
+              unknownMs > 0 ||
               (selected.length > 0 &&
                 (disposition ||
                   cycleAttribution.some(

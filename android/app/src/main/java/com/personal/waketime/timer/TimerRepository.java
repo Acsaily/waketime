@@ -385,6 +385,7 @@ public class TimerRepository {
             long mergedMono = second.startMonoMs - (second.startAtMs - first.startAtMs);
             first.startMonoMs = second.startMonoMs > 0L ? Math.max(0L, mergedMono) : 0L;
         }
+        first.backfilled = first.backfilled && second.backfilled;
         first.endAtMs = second.endAtMs;
         first.endMonoMs = second.endMonoMs;
         first.note = mergeNotes(first.note, second.note);
@@ -461,6 +462,7 @@ public class TimerRepository {
                     : closedAnchorValid ? target.startMonoMs + (stop - target.startAtMs) : 0L;
             part.note = notes[i];
             part.source = target.source;
+            part.backfilled = target.backfilled;
             part.origin = "explicit";
             part.confirmation = "confirmed";
             part.splitFromId = target.splitFromId.isEmpty() ? target.id : target.splitFromId;
@@ -520,6 +522,14 @@ public class TimerRepository {
         long now = ReviewPolicy.timelineAt(state, wall, mono, clock.bootId());
         if (!s.segments.isEmpty() && now < s.segments.get(s.segments.size() - 1).endAtMs) {
             throw new IllegalStateException("系统时间早于上一段结束，请校正系统时间后重试");
+        }
+        long stopped = ReviewPolicy.lastFact(s);
+        if (now > stopped) {
+            try {
+                s.unknownIntervals.put(ReviewPolicy.unknown(s.cycleId, stopped, "missed-recording").put("endAtMs", now));
+            } catch (org.json.JSONException e) {
+                throw new IllegalStateException(e);
+            }
         }
         s.status = TimerState.STATUS_RUNNING;
         s.sessionId = UUID.randomUUID().toString();

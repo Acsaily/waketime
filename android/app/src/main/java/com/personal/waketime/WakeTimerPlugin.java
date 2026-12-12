@@ -308,6 +308,7 @@ public class WakeTimerPlugin extends Plugin {
             so.put("source", segment.source);
             so.put("origin", segment.origin);
             so.put("confirmation", segment.confirmation);
+            if (segment.backfilled) so.put("backfilled", true);
             if (!segment.splitFromId.isEmpty()) so.put("splitFromId", segment.splitFromId);
             segments.put(so);
         }

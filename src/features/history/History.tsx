@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState, type TouchEvent } from 'react';
 import type { AppApi } from '../../application/index';
 import type { Cycle, Segment } from '../../modules/time-tracking/index';
+import { ActivityDialog, type ActivityDraft } from '../../shared/ui/ActivityDialog';
 import { SegmentEditor } from '../../shared/ui/SegmentEditor';
 import { HistoryWeekPanel } from './HistoryWeekPanel';
 import { HistoryMonthPanel } from './HistoryMonthPanel';
@@ -8,13 +9,13 @@ import { Sheet } from '../../shared/ui/Sheet';
 import { ReconstructionDialog } from '../../shared/ui/ReconstructionDialog';
 import {
   buildDayMetrics,
+  dateKeyOfMs,
   buildDailyRecords,
   msOfDateKey,
   buildMonthView,
   buildWeeks,
   monthsWithRecords,
   weekStats,
-  type DayMetric,
   type MonthView,
 } from '../../modules/analytics/index';
 
@@ -54,14 +55,7 @@ export function History({ api }: { api: AppApi }) {
   const weeks = useMemo(() => buildWeeks(days), [days]);
   const months = useMemo(() => monthsWithRecords(days), [days]);
 
-  const latestDay = useMemo(() => {
-    let best: DayMetric | null = null;
-    for (const day of days.values()) {
-      if (!best || day.dateMs > best.dateMs) best = day;
-    }
-    return best;
-  }, [days]);
-
+  const [activity, setActivity] = useState<ActivityDraft | null>(null);
   const [panel, setPanel] = useState<Panel>(() => (cycles.length ? 'week' : 'days'));
   const [slide, setSlide] = useState<'left' | 'right'>('right');
   const [weekKey, setWeekKey] = useState<string | null>(null);
@@ -71,14 +65,14 @@ export function History({ api }: { api: AppApi }) {
   const [backfillDate, setBackfillDate] = useState<number | null>(null);
   const [dayError, setDayError] = useState('');
   const [sheetYear, setSheetYear] = useState(() => new Date(now).getFullYear());
-  const [editor, setEditor] = useState<{ cycleId: string; segment: Segment } | null>(null);
+  const [editor, setEditor] = useState<{ cycleId: string | null; segment: Segment } | null>(null);
 
   const activeWeek = weeks.find((week) => week.key === weekKey) ?? weeks[weeks.length - 1] ?? null;
   const activeStats = activeWeek ? weekStats(activeWeek) : null;
   const activeIndex = activeWeek ? weeks.findIndex((week) => week.key === activeWeek.key) : -1;
   const previousStats = activeIndex > 0 ? weekStats(weeks[activeIndex - 1]) : null;
 
-  const fallbackMonth = latestDay ? monthOfDate(latestDay.dateMs) : monthOfDate(nowMinute);
+  const fallbackMonth = monthOfDate(nowMinute);
   const activeMonth = monthSel ?? fallbackMonth;
   const monthView: MonthView = useMemo(
     () => buildMonthView(days, activeMonth.year, activeMonth.month, nowMinute),
@@ -95,30 +89,25 @@ export function History({ api }: { api: AppApi }) {
           endDate: monthView.cells.filter((cell) => cell !== null).at(-1)!.dateKey,
         },
         nowMinute,
+        data.activities,
       ),
     [cycles, data, monthView, nowMinute],
   );
-  const defaultSelectedKey = monthView.recorded.length
-    ? monthView.recorded[monthView.recorded.length - 1].dateKey
-    : (monthRecords.find(
-        (r) => r.status === 'today-entry' || r.status === 'partial' || r.status === 'missing',
-      )?.dateKey ??
-      monthRecords[0]?.dateKey ??
-      null);
+  const defaultSelectedKey =
+    monthRecords.find((r) => r.dateKey === dateKeyOfMs(nowMinute))?.dateKey ??
+    (monthView.recorded.length
+      ? monthView.recorded[monthView.recorded.length - 1].dateKey
+      : (monthRecords.find(
+          (r) => r.status === 'today-entry' || r.status === 'partial' || r.status === 'missing',
+        )?.dateKey ??
+        monthRecords[0]?.dateKey ??
+        null));
   const effectiveSelectedKey =
     selectedKey && monthView.cells.some((cell) => cell?.dateKey === selectedKey)
       ? selectedKey
       : defaultSelectedKey;
 
-  const selectedRecord = effectiveSelectedKey
-    ? buildDailyRecords(
-        cycles,
-        data.unknownIntervals ?? [],
-        data.dayResolutions ?? [],
-        { startDate: effectiveSelectedKey, endDate: effectiveSelectedKey },
-        nowMinute,
-      )[0]
-    : null;
+  const selectedRecord = monthRecords.find((r) => r.dateKey === effectiveSelectedKey);
   const editingCycle = editor ? cycles.find((c) => c.id === editor.cycleId) : undefined;
   const touchStart = useRef<{ x: number; y: number } | null>(null);
 
@@ -234,7 +223,9 @@ export function History({ api }: { api: AppApi }) {
               records={monthRecords}
               selectedKey={effectiveSelectedKey}
               categories={data.settings.categories}
-              nowMs={nowMinute}
+              nowMs={now}
+              data={{ ...data, cycles }}
+              onActivity={setActivity}
               onSelectDay={setSelectedKey}
               onOpenPicker={openPicker}
               onEdit={(cycleId, segment) => setEditor({ cycleId, segment })}
@@ -246,13 +237,11 @@ export function History({ api }: { api: AppApi }) {
                     ? selectedRecord.disposition === 'deferred'
                       ? '已标记暂不补录'
                       : '已标记无法确认'
-                    : selectedRecord.status === 'missing'
-                      ? selectedRecord.covered
-                        ? '有跨日活动，尚无本日起床记录'
-                        : '待补录'
-                      : selectedRecord.status === 'partial'
-                        ? '部分记录，仍有待确认'
-                        : '可补录此日睡眠'}
+                    : selectedRecord.unknownMs > 0
+                      ? '点待确认时段补记活动。'
+                      : selectedRecord.cycles.length
+                        ? '已有主睡眠，可另补其他睡眠。'
+                        : '没有本日起床记录，也可以先补记活动。'}
                 </p>
                 <button
                   className="btn block"
@@ -260,7 +249,7 @@ export function History({ api }: { api: AppApi }) {
                     setBackfillDate(msOfDateKey(selectedRecord.dateKey) + 8 * 3_600_000)
                   }
                 >
-                  补录睡眠
+                  补录主睡眠或补觉
                 </button>
                 {(selectedRecord.status === 'missing' || selectedRecord.status === 'partial') && (
                   <button
@@ -305,16 +294,35 @@ export function History({ api }: { api: AppApi }) {
       </div>
 
       <div data-no-swipe>
-        {editor && editingCycle ? (
+        {activity && (
+          <ActivityDialog api={api} draft={activity} onClose={() => setActivity(null)} />
+        )}
+        {editor && (editor.cycleId === null || editingCycle) ? (
           <SegmentEditor
             key={`${editor.cycleId}:${editor.segment.id}`}
             segment={editor.segment}
-            segments={editingCycle.session?.segments ?? []}
-            now={editingCycle.closedAtMs ?? now}
+            onCorrect={
+              editor.segment.backfilled
+                ? () => {
+                    setActivity({ ...editor.segment, segment: editor.segment });
+                    setEditor(null);
+                  }
+                : undefined
+            }
+            segments={
+              editor.cycleId === null
+                ? (data.activities ?? [])
+                : (editingCycle?.session?.segments ?? [])
+            }
+            now={editingCycle?.closedAtMs ?? now}
             quickNotes={data.settings.quickNotes}
             onClose={() => setEditor(null)}
             onSplit={(input) => api.splitSegment(editor.cycleId, editor.segment.id, input)}
-            categories={data.settings.categories}
+            categories={
+              editor.cycleId === null
+                ? data.settings.categories.filter((c) => c.id !== 'sleep')
+                : data.settings.categories
+            }
             onSave={(patch) => api.updateSegment(editor.cycleId, editor.segment.id, patch)}
             onMerge={(firstId, secondId, category) =>
               api.mergeSegments(editor.cycleId, firstId, secondId, category)

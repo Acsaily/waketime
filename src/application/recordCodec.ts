@@ -3,6 +3,7 @@ import {
   sanitizeCycle,
   validUnknownIntervals,
   type Cycle,
+  type Segment,
   type DayResolution,
   type UnconfirmedInterval,
 } from '../modules/time-tracking/index';
@@ -32,6 +33,8 @@ export interface AppData {
   appVersion: string;
   settings: Settings;
   cycles: Cycle[];
+  /** Bounded activities without a known main sleep. Never a timer session. */
+  activities?: Segment[];
   /** Intervals not assigned to any cycle; cycle-owned intervals live on Cycle. */
   unknownIntervals?: UnconfirmedInterval[];
   dayResolutions?: DayResolution[];
@@ -68,10 +71,11 @@ function normalize(raw: unknown, now: () => number): AppData {
   });
   const categories = completeCategories(
     settings?.categories ? parseCategories(settings.categories)! : defaultCategories(),
-    cycles.flatMap((c) => c.session?.segments ?? []),
+    [...cycles.flatMap((c) => c.session?.segments ?? []), ...(parsed.activities ?? [])],
   );
   return {
     ...d,
+    ...(parsed.activities ? { activities: parsed.activities } : {}),
     ...(parsed.unknownIntervals ? { unknownIntervals: parsed.unknownIntervals } : {}),
     ...(parsed.dayResolutions ? { dayResolutions: parsed.dayResolutions } : {}),
     schemaVersion: SCHEMA_VERSION,
@@ -146,6 +150,36 @@ export function parseDataText(
     )
       return null;
     if (!Array.isArray(raw.cycles)) return null;
+    if (raw.activities !== undefined) {
+      if (!Array.isArray(raw.activities)) return null;
+      const ids = new Set<string>();
+      let end = 0;
+      for (const s of raw.activities) {
+        if (
+          !s ||
+          typeof s.id !== 'string' ||
+          !s.id ||
+          ids.has(s.id) ||
+          s.backfilled !== true ||
+          s.source !== 'app' ||
+          s.origin !== 'explicit' ||
+          s.confirmation !== 'confirmed' ||
+          typeof s.note !== 'string' ||
+          !isCategoryId(s.category) ||
+          s.category === 'sleep' ||
+          !Number.isSafeInteger(s.startAtMs) ||
+          !Number.isSafeInteger(s.endAtMs) ||
+          s.startAtMs < end ||
+          s.endAtMs <= s.startAtMs ||
+          raw.cycles.some(
+            (c) => c.sleepAtMs < s.endAtMs && (c.closedAtMs ?? Infinity) > s.startAtMs,
+          )
+        )
+          return null;
+        end = s.endAtMs;
+        ids.add(s.id);
+      }
+    }
     // 空记录是合法的新用户状态；非空但结构损坏才拒绝，走恢复路径。
     if (raw.cycles.length > 0 && !validateCycles(raw.cycles, now)) return null;
     return normalize(raw, now);
@@ -161,7 +195,8 @@ export function pickRecoveredData(
 ): { name: string; data: AppData } | null {
   for (const candidate of candidates) {
     const data = parseDataText(candidate.text, now);
-    if (data && data.cycles.length > 0) return { name: candidate.name, data };
+    if (data && (data.cycles.length > 0 || data.activities?.length))
+      return { name: candidate.name, data };
   }
   return null;
 }
@@ -245,6 +280,11 @@ export function validateCycles(input: unknown, now: () => number = Date.now): Cy
           typeof s.id !== 'string' ||
           !Number.isFinite(s.startAtMs) ||
           !Number.isFinite(s.endAtMs)
+        )
+          return null;
+        if (
+          s.backfilled !== undefined &&
+          (typeof s.backfilled !== 'boolean' || (s.backfilled && !s.endAtMs))
         )
           return null;
         if (s.category !== undefined && !isCategoryId(s.category)) return null;

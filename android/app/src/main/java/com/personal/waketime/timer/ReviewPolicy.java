@@ -97,7 +97,7 @@ final class ReviewPolicy {
             if (u != null) covered.add(new long[]{u.optLong("startAtMs"), u.isNull("endAtMs") ? boundary : u.optLong("endAtMs")});
         }
         covered.sort(java.util.Comparator.comparingLong(span -> span[0]));
-        long cursor = cutoff;
+        long cursor = TimerState.STATUS_ENDED.equals(s.status) ? Math.min(cutoff, lastFact(s)) : cutoff;
         for (long[] span : covered) {
             if (span[1] <= cursor) continue;
             if (span[0] > cursor) addClosedUnknown(s, cursor, span[0], reason);

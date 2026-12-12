@@ -21,6 +21,8 @@ export interface DayResolution {
 }
 
 export interface Segment {
+  /** Only user-entered, bounded activity can be returned to unknown. */
+  backfilled?: boolean;
   origin?: 'legacy' | 'explicit' | 'inferred' | 'system-gap';
   confirmation?: 'legacy' | 'confirmed' | 'inferred';
   /** 旧备份缺省时按未分类读取，不根据备注猜测。 */

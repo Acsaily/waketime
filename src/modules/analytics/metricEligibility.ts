@@ -3,11 +3,13 @@ import {
   knownDuration,
   summarizeCycle,
   type Cycle,
+  type Segment,
   type DayResolution,
   type UnconfirmedInterval,
 } from '../time-tracking/index';
 
 export interface AttributionContext {
+  activities?: readonly Segment[];
   unknownIntervals?: readonly UnconfirmedInterval[];
   dayResolutions?: readonly DayResolution[];
 }

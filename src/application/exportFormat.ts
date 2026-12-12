@@ -115,7 +115,7 @@ export function buildDayTxt(
   if (totals.unknownMs > 0)
     lines.push(`待确认：${formatHuman(totals.unknownMs)}（不计清醒或睡眠）`);
   lines.push(
-    `共 ${segs.length} 段，其中 ${noNote} 段没有备注。未分类含暂停空档，补觉不计清醒；参考截止固定。`,
+    `共 ${segs.length} 段，其中 ${noNote} 段没有备注。${cycle.lifecycle ? '待确认时间和补觉不计清醒' : '未分类含暂停空档，补觉不计清醒'}；参考截止固定。`,
   );
   if (cycle.closedAtMs) lines.push(`本次记录已于 ${formatClock(cycle.closedAtMs)} 结束`);
   if (cycle.flags.length > 0) lines.push(`异常标记：${cycle.flags.join(', ')}`);
@@ -189,6 +189,9 @@ export function buildBackupJson(
       exportedAtMs: nowMs,
       statisticsVersion: 2,
       ...(exportScope ? { exportScope } : {}),
+      ...((!exportScope || exportScope === 'history') && context.activities?.length
+        ? { activities: context.activities }
+        : {}),
       settings: { ...settings, categories },
       cycles,
       cycleSummaries: cycles.map((c) => {

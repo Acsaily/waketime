@@ -94,6 +94,7 @@ export function mergeAdjacentSegments(
     .join('\n');
   const merged: Segment = {
     ...first,
+    ...(first.backfilled && !second.backfilled ? { backfilled: false } : {}),
     endAtMs: second.endAtMs,
     note,
     category,

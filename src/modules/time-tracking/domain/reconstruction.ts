@@ -1,6 +1,6 @@
 import type { Cycle, Segment, SleepMetrics, UnconfirmedInterval } from './model';
 import { categoryOf } from './segments';
-import { normalizeAttribution } from './attribution';
+import { normalizeAttribution, observedUnknown } from './attribution';
 import { computeCycle, cycleIdFor, validateSleepInput, DAY_MS } from './time';
 import { uniqueCycleId } from './cycleIds';
 
@@ -37,11 +37,11 @@ interface FactDetail {
   resolvable: boolean;
 }
 
-function effectiveFacts(cycle: Cycle, asOfMs: number) {
+export function effectiveFacts(cycle: Cycle, asOfMs: number) {
   const attribution = normalizeAttribution(cycle, cycle.unknownIntervals ?? [], asOfMs);
   // Keep each recorded unknown fact and reason. The union is only the
   // effective attribution projection; it is not a replacement for those IDs.
-  const recorded = (cycle.unknownIntervals ?? [])
+  const recorded = observedUnknown(cycle, cycle.unknownIntervals ?? [])
     .filter((u) => u.cycleId === cycle.id)
     .map((u) => ({
       ...u,

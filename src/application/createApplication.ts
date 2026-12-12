@@ -1,4 +1,12 @@
 import {
+  changeActivity,
+  boundDetached,
+  observedCycle,
+  resumeCycle,
+  reviewCycle,
+  assignActivities,
+  overlapMessage,
+  type ActivityInput,
   cycleIdFor,
   uniqueCycleId,
   editSegment,
@@ -26,7 +34,7 @@ import {
   requireSelectableCategory,
   type CategoryAction,
 } from '../modules/classification/index';
-import { defaultData, type AppData } from './recordCodec';
+import { defaultData, parseDataText, type AppData } from './recordCodec';
 import { commitRecovery, recoverPendingOperation } from './crossStoreRecovery';
 import { applyLiveState, closeCycle as closeCycleData, updateCycle } from './records';
 import {
@@ -292,10 +300,22 @@ export function createApplication({
       throw new Error('当前设备时钟与计时记录不一致，请先校正系统时间');
     if (now >= wakeAtMs + DAY_MS) throw new Error('起床已超过 24 小时，请在历史中补录这次睡眠');
     const before = old ? applyLiveState(snapshot.data, old, now) : snapshot.data;
-    const oldCycle = before.cycles.find((c) => c.id === old?.cycleId);
+    const bounded = boundDetached(before.cycles, now, old?.cycleId);
+    const latestCycle = bounded[0];
+    // An ended local archive can still contain a stopwatch that ran through sleep.
+    // It is not a new wake-up and must not become a second active timer.
+    const detached =
+      !old && latestCycle && (latestCycle.closedAtMs === null || latestCycle.closedAtMs > sleepAtMs)
+        ? observedCycle(latestCycle, now)
+        : undefined;
+    const oldCycle = detached ?? before.cycles.find((c) => c.id === old?.cycleId);
+    const standalone = (before.activities ?? []).filter((s) => s.endAtMs > sleepAtMs);
+    const overlap = standalone.find((s) => s.startAtMs < wakeAtMs);
+    if (overlap)
+      throw Error(overlapMessage({ startAtMs: sleepAtMs, endAtMs: wakeAtMs }, overlap, '补记活动'));
     if (
       (oldCycle && sleepAtMs < oldCycle.wakeAtMs) ||
-      before.cycles.some(
+      bounded.some(
         (c) =>
           c.id !== oldCycle?.id &&
           ((latestRecordedBoundary([c]) ?? 0) > sleepAtMs ||
@@ -321,31 +341,31 @@ export function createApplication({
     const globalOverlap = before.unknownIntervals?.some(
       (u) => u.startAtMs <= now && (u.endAtMs ?? Infinity) > sleepAtMs,
     );
-    if (!old) {
-      const screenshotPath = await saveScreenshot();
-      const state = await timer.startCycle({
-        ...times,
-        cycleId,
-        expectedRevision: current.revision,
-      });
-      const data = withMetrics(applyLiveState(before, state, now), screenshotPath);
-      publish({ live: state, data });
-      await store.save(data);
-      return;
-    }
-    if (!oldCycle || current.revision === undefined)
+    if ((old && !oldCycle) || current.revision === undefined)
       throw new Error('无法安全接续当前计时，请重新打开 App');
     const ordinary =
       !globalOverlap &&
-      old.lifecycle !== 'needs-review' &&
+      !detached &&
+      !standalone.length &&
+      old?.lifecycle !== 'needs-review' &&
       (boundary === null || sleepAtMs > boundary) &&
-      !old.segments.some((s) => !s.endAtMs && categoryOf(s) === 'sleep');
+      !old?.segments.some((s) => !s.endAtMs && categoryOf(s) === 'sleep');
     // An uninterrupted stopwatch is evidence only until bedtime. In the clean
     // case, use the ordinary archive logic and start a fresh tail at wake-up.
-    const cut = ordinary ? null : cutForNextDay(oldCycle, cycleId, times, now);
+    const cut = ordinary || !oldCycle ? null : cutForNextDay(oldCycle, cycleId, times, now);
+    // An explicitly stopped timer cannot prove wakefulness up to bedtime.
+    const pausedBeforeSleep =
+      oldCycle && old?.status === 'ended' && old.lifecycle === 'active'
+        ? observedCycle(oldCycle, now)
+            .unknownIntervals?.map((u) => ({
+              ...u,
+              endAtMs: Math.min(sleepAtMs, u.endAtMs ?? sleepAtMs),
+            }))
+            .filter((u) => u.startAtMs < u.endAtMs)
+        : undefined;
     const review = {
       ...times,
-      cycleId: oldCycle.id,
+      cycleId: oldCycle?.id ?? cycleId,
       revision: current.revision,
       conflicts: cut?.conflicts ?? [],
     };
@@ -360,11 +380,39 @@ export function createApplication({
     )
       return review;
 
-    const segments = cut?.segments ?? [];
+    const segments = [...(cut?.segments ?? []), ...standalone].sort(
+      (a, b) => a.startAtMs - b.startAtMs,
+    );
     const unknown = cut?.unknown ?? [];
+    if (standalone.length || (detached && segments.length)) {
+      let cursor = wakeAtMs;
+      for (const fact of [...segments, ...unknown].sort((a, b) => a.startAtMs - b.startAtMs)) {
+        if (fact.startAtMs < cursor) throw Error('醒后已有活动重叠，请核对时间');
+        if (fact.startAtMs > cursor)
+          unknown.push({
+            id: crypto.randomUUID(),
+            cycleId,
+            startAtMs: cursor,
+            endAtMs: fact.startAtMs,
+            reason: 'missed-recording',
+          });
+        cursor = fact.endAtMs || now;
+      }
+      if (cursor < now)
+        unknown.push({
+          id: crypto.randomUUID(),
+          cycleId,
+          startAtMs: cursor,
+          endAtMs: now,
+          reason: 'missed-recording',
+        });
+      unknown.sort((a, b) => a.startAtMs - b.startAtMs);
+    }
     const openAt = Math.max(
       wakeAtMs,
-      old.status === 'ended' && old.lifecycle === 'active' && segments.length ? now : wakeAtMs,
+      (detached || (old?.status === 'ended' && old.lifecycle === 'active')) && segments.length
+        ? now
+        : wakeAtMs,
       ...segments.map((s) => s.endAtMs || s.startAtMs),
       ...unknown.map((u) => u.endAtMs ?? now),
     );
@@ -417,6 +465,9 @@ export function createApplication({
       applyLiveState(
         {
           ...before,
+          ...(standalone.length
+            ? { activities: before.activities!.filter((s) => !standalone.includes(s)) }
+            : {}),
           ...(globalOverlap
             ? {
                 // The newly entered cycle owns the timeline from main sleep onward.
@@ -427,9 +478,13 @@ export function createApplication({
                 }),
               }
             : {}),
-          cycles: cut
-            ? before.cycles.map((c) => (c.id === oldCycle.id ? cut.closed : c))
-            : before.cycles,
+          cycles: bounded.map((c) => {
+            if (c.id !== oldCycle?.id) return c;
+            const retained = cut?.closed ?? c;
+            return pausedBeforeSleep
+              ? { ...retained, unknownIntervals: pausedBeforeSleep }
+              : retained;
+          }),
         },
         nativeCandidate,
         now,
@@ -494,7 +549,17 @@ export function createApplication({
       publish({ live: null });
       // If this save fails, native is already idle; the ended history survives,
       // but repeating close cannot add closedAt (baseline limitation).
-      const closed = closeCycleData(snapshot.data, current.cycleId, clock.now(), clock.now());
+      const at = clock.now();
+      const closed = closeCycleData(snapshot.data, current.cycleId, at, at);
+      if (current.status === 'ended' && current.lifecycle === 'active') {
+        const cycle = snapshot.data.cycles.find((c) => c.id === current.cycleId)!;
+        const intervals = observedCycle(cycle, at)
+          .unknownIntervals?.map((u) => ({ ...u, endAtMs: u.endAtMs ?? at }))
+          .filter((u) => u.endAtMs > u.startAtMs);
+        closed.cycles = closed.cycles.map((c) =>
+          c.id === cycle.id ? { ...c, unknownIntervals: intervals, lifecycle: 'closed' } : c,
+        );
+      }
       await store.save(closed);
       writeData(closed);
     });
@@ -520,7 +585,13 @@ export function createApplication({
       requireWritable();
       if (isNativePlatform) await timer.closeCycle();
       publish({ live: null });
-      const next = { ...snapshot.data, cycles: [] };
+      const next = {
+        ...snapshot.data,
+        cycles: [],
+        activities: [],
+        unknownIntervals: [],
+        dayResolutions: [],
+      };
       await store.save(next);
       writeData(next);
     });
@@ -542,7 +613,10 @@ export function createApplication({
       requireReadyAndWritable();
       const { latest } = await latestData();
       const references = new Set(
-        latest.cycles.flatMap((c) => c.session?.segments ?? []).map(categoryOf),
+        [
+          ...latest.cycles.flatMap((c) => c.session?.segments ?? []),
+          ...(latest.activities ?? []),
+        ].map(categoryOf),
       );
       const categories = changeCategories(latest.settings.categories, action, references);
       const next = { ...latest, settings: { ...latest.settings, categories } };
@@ -562,6 +636,7 @@ export function createApplication({
         mode,
         resolutions,
         current && current.status !== 'idle' ? current.cycleId : undefined,
+        'local',
       );
       if (store.saveCheckpoint && safeToWrite)
         await store.saveCheckpoint(globalThis.crypto.randomUUID(), latest);
@@ -614,18 +689,21 @@ export function createApplication({
     expectedRevision: number,
     checkpoint?: 'journal-only',
   ) {
+    // Reject invalid or non-roundtrippable history before acquiring the native maintenance gate.
+    const checked = parseDataText(JSON.stringify(candidate), clock.now);
+    if (!checked) throw Error('保存前发现时间或记录冲突，未改变计时，请核对历史');
     safeToWrite = false;
     try {
       const live = await commitRecovery(store, timer, {
         operationId: globalThis.crypto.randomUUID(),
         expectedRevision,
         before,
-        candidate,
+        candidate: checked,
         nativeCandidate,
         ...(checkpoint ? { checkpoint } : {}),
         phase: 'prepared',
       });
-      publish({ live, data: candidate, error: null });
+      publish({ live, data: checked, error: null });
       safeToWrite = true;
     } catch (e) {
       // A definitive pre-commit conflict leaves neither durable marker nor journal.
@@ -647,6 +725,95 @@ export function createApplication({
       throw e;
     }
   }
+  function nativeCycle(c: Cycle, current: LiveState): LiveState {
+    return {
+      cycleId: c.id,
+      sleepAtMs: c.sleepAtMs,
+      wakeAtMs: c.wakeAtMs,
+      targetAtMs: c.targetAtMs,
+      status: c.session?.status ?? 'ended',
+      sessionId: c.session?.id ?? `${c.id}:session`,
+      sessionStartedAtMs: c.session?.startedAtMs ?? c.wakeAtMs,
+      segments: c.session?.segments ?? [],
+      lifecycle: c.lifecycle ?? 'needs-review',
+      unknownIntervals: c.unknownIntervals ?? [],
+      reviewBoundary: c.reviewBoundary,
+      notificationsEnabled: current.notificationsEnabled,
+      clockAnomaly: current.clockAnomaly,
+    };
+  }
+  const saveActivity = (input: ActivityInput | null, expected?: Segment) =>
+    queueEdit(async () => {
+      requireReadyAndWritable();
+      const { current, latest } = await latestData();
+      if (current?.maintenanceOperationId) throw Error('保存尚未完成，请重新打开 App');
+      const now =
+        current?.clockAnomaly && current.effectiveAtMs !== undefined
+          ? Math.min(clock.now(), current.effectiveAtMs)
+          : clock.now();
+      if (input) checkCategory(input.category, expected?.category);
+      const next = changeActivity(
+        { ...latest, cycles: boundDetached(latest.cycles, now, current?.cycleId) },
+        input,
+        expected,
+        now,
+      );
+      const changed = next.cycles.find(
+        (c) => c.id === current?.cycleId && !latest.cycles.includes(c),
+      );
+      if (changed && current && current.status !== 'idle') {
+        if (current.revision === undefined) throw Error('无法确认计时状态，请重新打开 App');
+        const native = nativeCycle(changed, current);
+        if (native.lifecycle !== 'needs-review' && native.status === 'ended') {
+          native.unknownIntervals = native.unknownIntervals
+            ?.map((u) => ({ ...u, endAtMs: u.endAtMs ?? now }))
+            .filter((u) => u.endAtMs > u.startAtMs);
+        }
+        await commitAtomicChange(
+          latest,
+          applyLiveState(next, { ...native, revision: current.revision }, now),
+          native,
+          current.revision,
+          'journal-only',
+        );
+      } else {
+        await store.save(next);
+        writeData(next);
+      }
+    });
+  const attachLocal = (cycleId: string, mode: 'review' | 'run') =>
+    queueEdit(async () => {
+      requireReadyAndWritable();
+      const { current, latest } = await latestData();
+      if (!current || current.maintenanceOperationId || current.revision === undefined)
+        throw Error('无法确认计时状态，请重新打开 App');
+      if (current.status === 'running') return;
+      if (
+        current.clockAnomaly &&
+        current.effectiveAtMs !== undefined &&
+        Math.abs((current.observedAtMs ?? clock.now()) - current.effectiveAtMs) > 5000
+      )
+        throw Error('设备时间异常，请先校正系统时间');
+      const bounded = boundDetached(latest.cycles, clock.now(), current.cycleId);
+      const c = bounded.find((c) => c.id === cycleId);
+      if (
+        !c ||
+        (current.status !== 'idle' && current.cycleId !== c.id) ||
+        bounded.some(
+          (other) => other.id !== cycleId && (other.closedAtMs ?? Infinity) > c.sleepAtMs,
+        )
+      )
+        throw Error('作息与其他周期重叠，请先在历史中核对睡眠');
+      const now = clock.now();
+      const resumed = mode === 'review' ? reviewCycle(c, now) : resumeCycle(c, now);
+      const native = nativeCycle(resumed, current);
+      const candidate = applyLiveState(
+        { ...latest, cycles: bounded },
+        { ...native, revision: current.revision },
+        now,
+      );
+      await commitAtomicChange(latest, candidate, native, current.revision, 'journal-only');
+    });
   const previewReconstruction = (inputs: SleepBackfillInput[]) =>
     queueEdit(async () => {
       requireReadyAndWritable();
@@ -690,28 +857,18 @@ export function createApplication({
             }
             return parts;
           });
-      const candidate = {
+      const reconstructed = {
         ...base,
         ...(globalUnknown ? { unknownIntervals: globalUnknown } : {}),
         cycles: [...result.cycles].sort((a, b) => b.wakeAtMs - a.wakeAtMs),
       };
+      const candidate = result.conflicts.length
+        ? reconstructed
+        : assignActivities(reconstructed, asOfMs);
       const oldActive = base.cycles.find((c) => c.id === current?.cycleId);
-      const updatedActive = result.cycles.find((c) => c.id === current?.cycleId);
+      const updatedActive = candidate.cycles.find((c) => c.id === current?.cycleId);
       let nativeCandidate: LiveState | undefined;
-      const nativeOf = (c: Cycle): LiveState => ({
-        ...current!,
-        cycleId: c.id,
-        sleepAtMs: c.sleepAtMs,
-        wakeAtMs: c.wakeAtMs,
-        targetAtMs: c.targetAtMs,
-        status: c.session?.status ?? 'ended',
-        sessionId: c.session?.id ?? `${c.id}:session`,
-        sessionStartedAtMs: c.session?.startedAtMs ?? c.wakeAtMs,
-        segments: c.session?.segments ?? [],
-        lifecycle: c.lifecycle ?? 'needs-review',
-        unknownIntervals: c.unknownIntervals ?? [],
-        reviewBoundary: c.reviewBoundary,
-      });
+      const nativeOf = (c: Cycle) => nativeCycle(c, current!);
       if (current?.status === 'idle' && !result.conflicts.length) {
         const created = candidate.cycles.find(
           (c) =>
@@ -775,7 +932,7 @@ export function createApplication({
       writeData(next);
     });
   const editCycleSegments = (
-    cycleId: string,
+    cycleId: string | null,
     historical: (segments: Segment[]) => Segment[],
     native: () => Promise<LiveState>,
   ) =>
@@ -783,6 +940,32 @@ export function createApplication({
       requireReadyAndWritable();
       const { current, latest } = await latestData();
       writeData(latest);
+      if (current?.maintenanceOperationId) throw Error('保存尚未完成，请重新打开 App');
+      if (cycleId === null) {
+        const activities = historical(latest.activities ?? []);
+        if (activities.some((s) => s.category === 'sleep'))
+          throw Error('请通过补录主睡眠或补觉记录睡眠');
+        const next = { ...latest, activities };
+        await store.save(next);
+        writeData(next);
+        return;
+      }
+      if (current?.cycleId === cycleId && current.lifecycle === 'needs-review') {
+        if (current.revision === undefined) throw Error('无法确认计时状态，请重新打开 App');
+        const cycle = latest.cycles.find((c) => c.id === cycleId)!;
+        const candidate = {
+          ...nativeCycle(cycle, current),
+          segments: historical(current.segments),
+        };
+        await commitAtomicChange(
+          latest,
+          applyLiveState(latest, candidate, clock.now()),
+          candidate,
+          current.revision,
+          'journal-only',
+        );
+        return;
+      }
       if (current?.cycleId === cycleId && current.status !== 'idle') {
         const state = await native();
         if (state.cycleId !== cycleId) throw new Error('活动周期已变化，请重新打开这条记录');
@@ -815,7 +998,7 @@ export function createApplication({
     });
   const checkCategory = (category: string, original?: string) =>
     requireSelectableCategory(category, original, snapshot.data.settings.categories);
-  const updateSegment = (cycleId: string, segmentId: string, patch: SegmentPatch) =>
+  const updateSegment = (cycleId: string | null, segmentId: string, patch: SegmentPatch) =>
     editCycleSegments(
       cycleId,
       (segments) => {
@@ -832,7 +1015,7 @@ export function createApplication({
       },
     );
   const mergeSegments = (
-    cycleId: string,
+    cycleId: string | null,
     firstId: string,
     secondId: string,
     category: SegmentCategory,
@@ -848,7 +1031,7 @@ export function createApplication({
         return timer.mergeSegments({ firstId, secondId, category });
       },
     );
-  const splitSegment = (cycleId: string, segmentId: string, input: SplitInput) => {
+  const splitSegment = (cycleId: string | null, segmentId: string, input: SplitInput) => {
     const validateParts = () =>
       input.parts.forEach((part) => checkCategory(part.category, input.expected.category));
     return editCycleSegments(
@@ -859,6 +1042,7 @@ export function createApplication({
       },
       () => {
         validateParts();
+        if (!cycleId) throw Error('独立活动没有原生计时');
         return timer.splitSegment({ cycleId, segmentId, ...input });
       },
     );
@@ -1038,6 +1222,9 @@ export function createApplication({
     refreshLive,
     startCycle,
     beginNextCycle,
+    saveActivity,
+    resumeLocal: (cycleId: string) => attachLocal(cycleId, 'run'),
+    reviewLocal: (cycleId: string) => attachLocal(cycleId, 'review'),
     lap,
     setSegmentNote,
     endSession,

@@ -70,6 +70,7 @@ async function finishHistory(
       note: s.note,
       category: s.category ?? 'unclassified',
       source: s.source,
+      backfilled: Boolean(s.backfilled),
       splitFromId: s.splitFromId ?? '',
       origin: s.origin ?? 'legacy',
       confirmation: s.confirmation ?? 'legacy',
