@@ -212,6 +212,7 @@ export function createRecordStore(
       !op.operationId ||
       !Number.isSafeInteger(op.expectedRevision) ||
       !['prepared', 'history-verified'].includes(op.phase) ||
+      (op.checkpoint !== undefined && op.checkpoint !== 'journal-only') ||
       !op.nativeCandidate ||
       !parseDataText(JSON.stringify(op.before), now) ||
       !parseDataText(JSON.stringify(op.candidate), now)
@@ -239,7 +240,7 @@ export function createRecordStore(
     }
     const text = JSON.stringify(op);
     if (!previous) {
-      await saveCheckpoint(op.operationId, op.before);
+      if (op.checkpoint !== 'journal-only') await saveCheckpoint(op.operationId, op.before);
       await writeText(journal, text);
       if ((await readText(journal)) !== text) throw new Error('恢复检查点校验失败');
     } else if (JSON.stringify(previous) !== text) throw new Error('恢复检查点内容不一致');
@@ -251,7 +252,7 @@ export function createRecordStore(
     // Preserve the pre-operation history (including the latest native mirror)
     // as a verified checkpoint in the existing store. Never replace it with
     // a later routine mirror or candidate during completion.
-    if (op.phase === 'history-verified') {
+    if (op.phase === 'history-verified' && op.checkpoint !== 'journal-only') {
       await saveCheckpoint(operationId, op.before);
     }
     // Clear prepared first; a leftover phase marker cannot recreate an operation.

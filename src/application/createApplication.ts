@@ -321,16 +321,7 @@ export function createApplication({
     const globalOverlap = before.unknownIntervals?.some(
       (u) => u.startAtMs <= now && (u.endAtMs ?? Infinity) > sleepAtMs,
     );
-    if (
-      !old ||
-      (oldCycle &&
-        !globalOverlap &&
-        old.lifecycle !== 'needs-review' &&
-        (boundary === null || sleepAtMs > boundary) &&
-        !old.segments.some((s) => !s.endAtMs && categoryOf(s) === 'sleep'))
-    ) {
-      // Keep the clean transition unchanged; compare the fresh revision on
-      // Android so a notification action cannot fall between read and start.
+    if (!old) {
       const screenshotPath = await saveScreenshot();
       const state = await timer.startCycle({
         ...times,
@@ -344,15 +335,22 @@ export function createApplication({
     }
     if (!oldCycle || current.revision === undefined)
       throw new Error('无法安全接续当前计时，请重新打开 App');
-    const cut = cutForNextDay(oldCycle, cycleId, times, now);
+    const ordinary =
+      !globalOverlap &&
+      old.lifecycle !== 'needs-review' &&
+      (boundary === null || sleepAtMs > boundary) &&
+      !old.segments.some((s) => !s.endAtMs && categoryOf(s) === 'sleep');
+    // An uninterrupted stopwatch is evidence only until bedtime. In the clean
+    // case, use the ordinary archive logic and start a fresh tail at wake-up.
+    const cut = ordinary ? null : cutForNextDay(oldCycle, cycleId, times, now);
     const review = {
       ...times,
       cycleId: oldCycle.id,
       revision: current.revision,
-      conflicts: cut.conflicts,
+      conflicts: cut?.conflicts ?? [],
     };
     if (
-      cut.conflicts.length &&
+      review.conflicts.length &&
       (!approved ||
         approved.revision !== review.revision ||
         approved.cycleId !== review.cycleId ||
@@ -362,12 +360,13 @@ export function createApplication({
     )
       return review;
 
-    const segments = cut.segments;
+    const segments = cut?.segments ?? [];
+    const unknown = cut?.unknown ?? [];
     const openAt = Math.max(
       wakeAtMs,
       old.status === 'ended' && old.lifecycle === 'active' && segments.length ? now : wakeAtMs,
       ...segments.map((s) => s.endAtMs || s.startAtMs),
-      ...cut.unknown.map((u) => u.endAtMs ?? now),
+      ...unknown.map((u) => u.endAtMs ?? now),
     );
     if (!segments.some((s) => s.endAtMs === 0))
       segments.push({
@@ -388,11 +387,11 @@ export function createApplication({
       status: 'running',
       lifecycle: 'active',
       sessionId: globalThis.crypto.randomUUID(),
-      sessionStartedAtMs: wakeAtMs,
+      sessionStartedAtMs: ordinary ? now : wakeAtMs,
       notificationsEnabled: current.notificationsEnabled,
       clockAnomaly: false,
-      reviewBoundary: { limitAtMs: wakeAtMs + DAY_MS, confirmations: cut.confirmations },
-      unknownIntervals: cut.unknown,
+      reviewBoundary: { limitAtMs: wakeAtMs + DAY_MS, confirmations: cut?.confirmations ?? [] },
+      unknownIntervals: unknown,
       segments: segments.map((s, i) => ({
         ...s,
         seq: i + 1,
@@ -407,7 +406,7 @@ export function createApplication({
       nativeCandidate.segments,
       wakeAtMs,
       cycleId,
-      cut.unknown,
+      unknown,
     ).map((s) => ({
       ...s,
       origin: s.origin ?? 'system-gap',
@@ -428,7 +427,9 @@ export function createApplication({
                 }),
               }
             : {}),
-          cycles: before.cycles.map((c) => (c.id === oldCycle.id ? cut.closed : c)),
+          cycles: cut
+            ? before.cycles.map((c) => (c.id === oldCycle.id ? cut.closed : c))
+            : before.cycles,
         },
         nativeCandidate,
         now,
@@ -436,12 +437,19 @@ export function createApplication({
       screenshotPath,
     );
     try {
-      await commitAtomicChange(before, candidate, nativeCandidate, current.revision);
+      await commitAtomicChange(
+        before,
+        candidate,
+        nativeCandidate,
+        current.revision,
+        ordinary ? 'journal-only' : undefined,
+      );
     } catch (e) {
       // A failed CAS with its journal safely removed can re-read once. A
       // changed independent fact must be shown again, never auto-approved.
       const actual = snapshot.live;
       if (
+        !ordinary &&
         refreshConflict &&
         safeToWrite &&
         actual?.cycleId === current.cycleId &&
@@ -604,6 +612,7 @@ export function createApplication({
     candidate: AppData,
     nativeCandidate: LiveState,
     expectedRevision: number,
+    checkpoint?: 'journal-only',
   ) {
     safeToWrite = false;
     try {
@@ -613,6 +622,7 @@ export function createApplication({
         before,
         candidate,
         nativeCandidate,
+        ...(checkpoint ? { checkpoint } : {}),
         phase: 'prepared',
       });
       publish({ live, data: candidate, error: null });

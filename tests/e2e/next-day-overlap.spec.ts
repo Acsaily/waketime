@@ -232,7 +232,17 @@ async function openNextDay(
               if (data === null) throw new Error('file not found');
               return { data };
             }
-            if (method === 'writeFile') return localStorage.setItem(file, String(args.data));
+            if (method === 'writeFile') {
+              if (
+                file === 'fs:waketime/data.tmp.json' &&
+                localStorage.getItem('fixture:disk-failure') &&
+                get().cycleId !== initial.cycleId
+              ) {
+                localStorage.removeItem('fixture:disk-failure');
+                throw new Error('fixture: write failed before tmp');
+              }
+              return localStorage.setItem(file, String(args.data));
+            }
             if (method === 'deleteFile') return localStorage.removeItem(file);
             if (method === 'mkdir') return;
             if (method === 'readdir') return { files: [] };
@@ -254,6 +264,107 @@ test.describe('opening the next day when recorded activity overlaps main sleep',
     timezoneId: 'Asia/Shanghai',
     reducedMotion: 'reduce',
   });
+
+  for (const mode of ['manual', 'derived'] as const) {
+    test(`clean overnight ${mode}: cold start recovers sleep and latest timer after the first history write fails`, async ({
+      page,
+    }) => {
+      const dialog = await openNextDay(page, 'overnight');
+      const prior = await readHistory(page);
+      // The latest native edit is not in the historical mirror yet.
+      await page.evaluate(() => {
+        const state = JSON.parse(localStorage.getItem('native:timer')!);
+        Object.assign(state.segments.at(-1), {
+          category: 'work',
+          note: '晚间记录',
+          origin: 'explicit',
+          confirmation: 'confirmed',
+        });
+        state.revision++;
+        localStorage.setItem('native:timer', JSON.stringify(state));
+        localStorage.setItem('fixture:disk-failure', '1');
+      });
+      await dialog.getByLabel('或者手动选起床时间').fill('2026-11-18T08:15');
+      if (mode === 'manual') await dialog.getByLabel(/入睡时间/).fill('2026-11-17T23:45');
+      else {
+        await dialog.getByLabel('小时', { exact: true }).fill('8');
+        await dialog.getByLabel('分钟', { exact: true }).fill('30');
+      }
+      await dialog.getByPlaceholder('如 82').fill('79');
+      await dialog.getByPlaceholder('睡得怎么样').fill('合成睡眠');
+      await dialog.locator('input[type=file]').setInputFiles({
+        name: 'fixture.png',
+        mimeType: 'image/png',
+        buffer: Buffer.from(
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jLBkAAAAASUVORK5CYII=',
+          'base64',
+        ),
+      });
+      await dialog.getByRole('button', { name: '保存并开始计时' }).click();
+      await expect(dialog.getByRole('alert')).toContainText('保存失败');
+      const committed = await readNative(page);
+      expect(committed.cycleId).not.toBe('2026-11-17');
+      expect(await readHistory(page)).toEqual(prior);
+      await page.reload();
+      await expect(page.getByRole('button', { name: '计次', exact: true })).toBeVisible();
+      const saved = await readHistory(page);
+      expect(saved.cycles).toHaveLength(2);
+      const [fresh, old] = saved.cycles;
+      expect(fresh).toMatchObject({
+        id: committed.cycleId,
+        sleepAtMs: Date.parse('2026-11-17T23:45:00+08:00'),
+        wakeAtMs: at('08:15'),
+        sleepMetrics: { score: 79, note: '合成睡眠' },
+        session: {
+          segments: [
+            expect.objectContaining({
+              startAtMs: at('08:15'),
+              endAtMs: 0,
+              note: '',
+              category: 'unclassified',
+            }),
+          ],
+        },
+      });
+      expect(fresh.screenshotPath).toMatch(/^sleep-shots\//);
+      expect(
+        await page.evaluate((path) => localStorage.getItem(`fs:${path}`), fresh.screenshotPath),
+      ).toBeTruthy();
+      expect(old.session?.segments.at(-1)).toMatchObject({
+        id: 'live',
+        endAtMs: fresh.sleepAtMs,
+        category: 'work',
+        note: '晚间记录',
+      });
+      expect(old.closedAtMs).toBe(fresh.sleepAtMs);
+      expect((await readNative(page)).maintenanceOperationId).toBeFalsy();
+      expect(
+        await page.evaluate(() =>
+          Object.keys(localStorage).filter((key) =>
+            key.startsWith('fs:waketime/backups/recovery-'),
+          ),
+        ),
+      ).toEqual([]);
+      await page.reload();
+      await expect(page.getByRole('button', { name: '计次', exact: true })).toBeVisible();
+      expect((await readHistory(page)).cycles).toHaveLength(2);
+      if (mode === 'derived') {
+        await page.clock.setFixedTime(Date.parse('2026-11-19T07:30:00+08:00'));
+        await page.getByRole('button', { name: '记录睡眠' }).click();
+        await dialog.getByRole('button', { name: '保存并开始计时' }).click();
+        await expect(dialog).toHaveCount(0);
+        const { cycles } = await readHistory(page);
+        expect(cycles).toHaveLength(3);
+        expect(cycles[1].session?.segments).toEqual([
+          expect.objectContaining({
+            category: 'pre-sleep',
+            note: '',
+            endAtMs: cycles[0].sleepAtMs,
+          }),
+        ]);
+      }
+    });
+  }
 
   for (const mode of ['overnight', 'manual', 'derived'] as const) {
     test(`${mode}: one save from the original form durably starts one cycle`, async ({

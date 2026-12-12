@@ -109,6 +109,8 @@ export interface RecoveryOperation {
   before: AppData;
   candidate: AppData;
   nativeCandidate: LiveState;
+  /** Ordinary rollover retains the before-state only while the operation is pending. */
+  checkpoint?: 'journal-only';
   phase: 'prepared' | 'history-verified';
 }
 

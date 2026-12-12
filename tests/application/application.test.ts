@@ -12,6 +12,7 @@ import {
   type LiveState,
   type TimerPort,
   type RecordStorePort,
+  type RecoveryOperation,
 } from '../../src/application/index';
 import {
   cycleIdFor,
@@ -44,6 +45,7 @@ function live(): LiveState {
     targetAtMs: T + 16 * H,
     sessionId: 's',
     sessionStartedAtMs: T,
+    revision: 0,
     notificationsEnabled: true,
     clockAnomaly: false,
     segments: [segment('j', T, 0, 'unclassified', '')],
@@ -74,7 +76,8 @@ function fixture({
   let loadGate: Promise<void> | undefined;
   let loadFault: Error | undefined;
   let readFault: Error | undefined;
-  let beforeStart: (() => void) | undefined;
+  let beforeReplace: (() => void) | undefined;
+  let operation: RecoveryOperation | null = null;
   let afterEdit: (() => void) | undefined;
   let screenshotFault: Error | undefined;
   const store: RecordStorePort = {
@@ -82,7 +85,7 @@ function fixture({
       calls.push('load');
       await loadGate;
       if (loadFault) throw loadFault;
-      return { data: clone(persisted), recoveredFrom: 'data.prev.json' };
+      return { data: clone(persisted), recoveredFrom: operation ? null : 'data.prev.json' };
     },
     async save(data) {
       calls.push('save');
@@ -90,6 +93,16 @@ function fixture({
       saves.push(copy);
       await saveFaults.shift()?.();
       persisted = copy;
+    },
+    async prepareRecovery(next) {
+      operation = clone(next);
+    },
+    async loadRecovery() {
+      return clone(operation);
+    },
+    async completeRecovery(operationId) {
+      if (operation?.operationId !== operationId) throw new Error('unexpected operation');
+      operation = null;
     },
   };
   const open = (category = 'unclassified'): Segment => ({
@@ -121,7 +134,6 @@ function fixture({
     },
     async startCycle(input) {
       calls.push('startCycle');
-      beforeStart?.();
       if (input.expectedRevision !== undefined && input.expectedRevision !== state.revision)
         throw new Error('计时记录已变化');
       state = {
@@ -132,6 +144,21 @@ function fixture({
         sessionStartedAtMs: time,
         segments: [segment(`new-${++id}`, input.wakeAtMs, 0, 'unclassified', '')],
       };
+      return clone(state);
+    },
+    async replaceStateIfUnchanged({ candidate, expectedRevision, operationId }) {
+      beforeReplace?.();
+      if (state.revision !== expectedRevision) throw new Error('计时记录已变化');
+      state = {
+        ...clone(candidate),
+        revision: expectedRevision + 1,
+        maintenanceOperationId: operationId,
+      };
+      return clone(state);
+    },
+    async finishMaintenance({ operationId }) {
+      if (state.maintenanceOperationId !== operationId) throw new Error('unexpected maintenance');
+      state = { ...state, maintenanceOperationId: undefined, completedOperationId: operationId };
       return clone(state);
     },
     async lap({ note }) {
@@ -289,8 +316,8 @@ function fixture({
       screenshotFault = new Error('shot failed');
     },
     notificationLap: () => switchSegment('unclassified', 'notification note', 'notification'),
-    onBeforeStart: (fn: () => void) => {
-      beforeStart = fn;
+    onBeforeReplace: (fn: () => void) => {
+      beforeReplace = fn;
     },
     onAfterEdit: (fn: () => void) => {
       afterEdit = fn;
@@ -380,7 +407,7 @@ describe('application coordination without React', () => {
     expect(f.app.getSnapshot()).toBe(prev);
     const off = f.app.subscribe(() => snapshots.push(f.app.getSnapshot()));
     await Promise.all([f.app.initialize(), f.app.initialize()]);
-    expect(f.calls).toEqual(['load', 'save', 'getState', 'save']);
+    expect(f.calls).toEqual(['getState', 'load', 'save', 'getState', 'save']);
     expect(f.app.getSnapshot()).toMatchObject({
       ready: true,
       loadFailed: false,
@@ -960,7 +987,7 @@ describe('application coordination without React', () => {
   it('rejects a stale ordinary start rather than discarding a concurrent notification lap', async () => {
     const f = fixture({ active: { ...live(), revision: 12 } });
     await f.app.initialize();
-    f.onBeforeStart(f.notificationLap);
+    f.onBeforeReplace(f.notificationLap);
     const before = f.persisted();
     await expect(
       f.app.beginNextCycle({ wakeAtMs: T + 3 * H, sleepDurationMs: 2 * H }),
