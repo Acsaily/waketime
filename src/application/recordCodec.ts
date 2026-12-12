@@ -1,6 +1,7 @@
 import {
   DAY_MS,
   sanitizeCycle,
+  reconcileGlobalUnknown,
   validUnknownIntervals,
   type Cycle,
   type Segment,
@@ -73,7 +74,7 @@ function normalize(raw: unknown, now: () => number): AppData {
     settings?.categories ? parseCategories(settings.categories)! : defaultCategories(),
     [...cycles.flatMap((c) => c.session?.segments ?? []), ...(parsed.activities ?? [])],
   );
-  return {
+  return reconcileGlobalUnknown({
     ...d,
     ...(parsed.activities ? { activities: parsed.activities } : {}),
     ...(parsed.unknownIntervals ? { unknownIntervals: parsed.unknownIntervals } : {}),
@@ -99,7 +100,7 @@ function normalize(raw: unknown, now: () => number): AppData {
           : d.settings.soundEnabled,
     },
     cycles,
-  };
+  });
 }
 
 export class DataCorruptError extends Error {

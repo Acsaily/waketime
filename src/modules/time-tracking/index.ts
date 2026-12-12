@@ -9,6 +9,7 @@ export type {
 } from './domain/model';
 export {
   changeActivity,
+  reconcileGlobalUnknown,
   boundDetached,
   observedCycle,
   resumeCycle,

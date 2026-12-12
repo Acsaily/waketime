@@ -176,6 +176,9 @@ async function bridge(page: Page, initial: LiveState) {
                 cycleId: String(args.cycleId),
                 sessionId: 'new-session',
                 sessionStartedAtMs: Date.now(),
+                status: 'running',
+                lifecycle: 'active',
+                unknownIntervals: [],
                 sleepAtMs,
                 wakeAtMs,
                 targetAtMs: sleepAtMs + 86_400_000,
@@ -526,7 +529,23 @@ test.describe('opening the next day when recorded activity overlaps main sleep',
       expect.objectContaining({ id: 'closed', startAtMs: at('11:35'), endAtMs: at('12:14') }),
       expect.objectContaining({ startAtMs: at('12:39'), endAtMs: 0 }),
     ]);
-    expect((await readHistory(page)).cycles[0].unknownIntervals).toEqual([]);
+    // The stopped clock covers neither sleep nor awake time until the restart.
+    const cycle = (await readHistory(page)).cycles[0];
+    expect(cycle.unknownIntervals).toEqual([
+      {
+        id: expect.any(String),
+        cycleId: cycle.id,
+        reason: 'missed-recording',
+        startAtMs: at('12:14'),
+        endAtMs: at('12:39'),
+      },
+    ]);
+    expect((await readNative(page)).unknownIntervals).toEqual(cycle.unknownIntervals);
+    await page.reload();
+    await expect(page.getByRole('region', { name: '今日累计' })).toContainText(
+      '清醒 4h3m · 睡眠 8h11m · 待确认 25m',
+    );
+    expect((await readHistory(page)).cycles[0]).toEqual(cycle);
   });
 
   test('a cutoff after wake does not turn the old projected tail into a new completed lap', async ({
@@ -709,7 +728,17 @@ test.describe('local activity recovery', () => {
       await expect(dialog).toHaveCount(0);
       await page.locator('.history-day-card').scrollIntoViewIfNeeded();
       await page.screenshot({ path: info.outputPath('history.png') });
+      const reading = page.locator('.day-timeline .timeline-row').filter({ hasText: '跨日阅读' });
+      await expect(reading.locator('.timeline-duration')).toHaveText('当日 30m');
       await page.getByRole('button', { name: /11月18日，/ }).click();
+      await expect(reading.locator('.timeline-duration')).toHaveText('当日 30m');
+      if (mode === 'history') {
+        await reading.click();
+        await dialog.getByRole('button', { name: '更正时间或撤销补记' }).click();
+        await expect(dialog.getByLabel('活动开始')).toHaveValue('2026-11-17T23:30');
+        await expect(dialog.getByLabel('活动结束')).toHaveValue('2026-11-18T00:30');
+        await dialog.getByRole('button', { name: '取消' }).click();
+      }
       await expect(page.locator('.history-day-card')).toContainText('跨日阅读');
       await expect(page.locator('.history-day-card')).toContainText('50m');
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360);
@@ -800,6 +829,92 @@ test.describe('local activity recovery', () => {
     await page.locator('.history-day-card').scrollIntoViewIfNeeded();
     await page.screenshot({ path: info.outputPath('adjacent.png') });
   });
+  for (const mode of ['first', 'across-wake', 'manual', 'derived'] as const) {
+    test(`sleep attribution after ${mode} entry survives reopening`, async ({ page }, info) => {
+      await page.clock.setFixedTime(at('16:00'));
+      await bridge(page, idle);
+      await page.goto('/');
+      const dialog = page.getByRole('dialog');
+      const acrossWake = mode === 'across-wake';
+      const firstSleep = mode === 'first' || acrossWake;
+      if (firstSleep) {
+        const start = acrossWake ? '09:00' : '04:00';
+        const end = acrossWake ? '12:00' : '06:00';
+        await page.locator('nav').getByRole('button', { name: '历史' }).click();
+        await page.getByRole('button', { name: /11月18日，/ }).click();
+        await page.getByRole('button', { name: /未计时.*补记活动/ }).click();
+        await dialog.getByLabel('活动开始').fill(`2026-11-18T${start}`);
+        await dialog.getByLabel('活动结束').fill(`2026-11-18T${end}`);
+        await dialog.getByLabel('活动备注').fill('撤销测试');
+        await dialog.getByRole('button', { name: '保存活动' }).click();
+        await page.getByText('撤销测试', { exact: true }).click();
+        await dialog.getByRole('button', { name: '更正时间或撤销补记' }).click();
+        page.once('dialog', (d) => d.accept());
+        await dialog.getByRole('button', { name: '撤销补记' }).click();
+        await expect(dialog).toHaveCount(0);
+        expect(await readHistory(page)).toMatchObject({
+          cycles: [],
+          activities: [],
+          unknownIntervals: [{ startAtMs: at(start), endAtMs: at(end) }],
+        });
+      } else {
+        const source = {
+          ...paused,
+          segments: [segment('old', 1, wake, wake + 5 * hour, 'work', '旧记录')],
+          unknownIntervals:
+            mode === 'manual'
+              ? []
+              : [{ ...paused.unknownIntervals![0], startAtMs: wake + 5 * hour }],
+        };
+        const full = {
+          ...applyLiveState(defaultData(), source, now),
+          timerState: source,
+          exportScope: 'full',
+          capturedAtMs: now,
+        };
+        await page.getByRole('button', { name: '设置' }).click();
+        await page.locator('input[type=file]').setInputFiles({
+          name: 'synthetic.json',
+          mimeType: 'application/json',
+          buffer: Buffer.from(JSON.stringify(full)),
+        });
+        await page.getByRole('button', { name: '合并恢复' }).click();
+        await expect(page.getByRole('button', { name: '合并恢复' })).toHaveCount(0);
+        expect((await readNative(page)).status).toBe('idle');
+      }
+      await page.locator('nav').getByRole('button', { name: '今日' }).click();
+      await page.getByRole('button', { name: '记录睡眠' }).click();
+      await dialog.getByLabel('或者手动选起床时间').fill('2026-11-18T10:00');
+      if (mode === 'derived') {
+        await dialog.getByLabel('小时', { exact: true }).fill('8');
+        await dialog.getByLabel('分钟', { exact: true }).fill('0');
+      } else await dialog.getByLabel(/入睡时间/).fill('2026-11-18T02:00');
+      await dialog.getByRole('button', { name: '保存并开始计时' }).click();
+      await expect(dialog).toHaveCount(0);
+      await page.reload();
+      await expect(page.getByRole('region', { name: '计时状态' })).toContainText('正在计时');
+      await page.screenshot({ path: info.outputPath(`sleep-${mode}.png`) });
+      const data = await readHistory(page);
+      expect(data.unknownIntervals ?? []).toEqual([]);
+      expect(data.cycles).toHaveLength(firstSleep ? 1 : 2);
+      const native = await readNative(page);
+      expect(native.segments).toMatchObject([
+        { startAtMs: at(acrossWake ? '12:00' : '10:00'), endAtMs: 0 },
+      ]);
+      expect(data.cycles[0].session?.segments).toEqual(native.segments);
+      if (acrossWake) {
+        expect(native.unknownIntervals).toMatchObject([
+          { startAtMs: at('10:00'), endAtMs: at('12:00') },
+        ]);
+        expect(data.cycles[0].unknownIntervals).toEqual(native.unknownIntervals);
+      }
+      const totals = page.getByRole('region', { name: '今日累计' });
+      await expect(totals).toContainText(acrossWake ? '清醒 4h' : '清醒 6h');
+      await expect(totals).toContainText('睡眠 8h');
+      if (mode === 'first') await expect(totals).not.toContainText('待确认');
+      else await expect(totals).toContainText('待确认 2h');
+    });
+  }
   test('idle after settlement accepts a real overlapping night once', async ({ page }) => {
     await page.clock.setFixedTime(at('09:30'));
     await bridge(page, idle);

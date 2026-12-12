@@ -3,6 +3,29 @@ import * as domain from '../../src/modules/time-tracking/index';
 import { cycle, segment, T, H } from '../fixtures';
 
 describe('sleep reconstruction', () => {
+  it.each(['close', 'reconstruct'])(
+    'keeps the session start inside retained facts on %s',
+    (path) => {
+      const c = cycle([segment('retained', T + H, T + 2 * H)]);
+      c.closedAtMs = null;
+      c.session!.startedAtMs = T + 10 * H;
+      c.unknownIntervals = [
+        { id: 'early', cycleId: c.id, startAtMs: T, endAtMs: T + H, reason: 'missed-recording' },
+      ];
+      const start = T + 3 * H;
+      const previous =
+        path === 'close'
+          ? domain.closeForNextSleep(c, start, T + 12 * H)
+          : domain.planReconstruction(
+              [c],
+              [{ kind: 'main', sleepAtMs: start, wakeAtMs: T + 11 * H }],
+              T + 12 * H,
+            ).cycles[0];
+      expect(previous.closedAtMs).toBe(start);
+      expect(previous.session?.startedAtMs).toBe(T + H);
+      expect(c.session?.startedAtMs).toBe(T + 10 * H);
+    },
+  );
   it('does not infer a user-edited legacy wake-gap from its ID alone', () => {
     const c = cycle([segment('c:wake-gap', T, T + 3 * H, 'work', '真实工作')]);
     const plan = domain.planReconstruction(

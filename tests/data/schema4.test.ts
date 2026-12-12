@@ -59,6 +59,30 @@ describe('schema 4 attribution', () => {
     expect(load(parsed, T + 10 * H)).toEqual(parsed);
   });
 
+  it('repairs an already-clipped preview archive and overlapping global gap on read', () => {
+    const old = { ...cycle(), lifecycle: 'closed' as const };
+    old.session!.startedAtMs = T + 9 * H;
+    const parsed = load({
+      ...defaultData(),
+      cycles: [old],
+      unknownIntervals: [
+        {
+          id: 'global',
+          cycleId: null,
+          startAtMs: T - 9 * H,
+          endAtMs: T + 4 * H,
+          reason: 'missed-recording',
+        },
+      ],
+    })!;
+    expect(parsed.cycles[0].session?.startedAtMs).toBe(T);
+    expect(parsed.unknownIntervals).toMatchObject([
+      { startAtMs: T - 9 * H, endAtMs: T - 8 * H },
+      { startAtMs: T + 3 * H, endAtMs: T + 4 * H },
+    ]);
+    expect(load(parsed)).toEqual(parsed);
+  });
+
   it('rejects invalid unknown interval boundaries and future versions', () => {
     const input = {
       ...cycle(),

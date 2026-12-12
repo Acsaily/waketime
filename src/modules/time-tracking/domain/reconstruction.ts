@@ -3,6 +3,7 @@ import { categoryOf } from './segments';
 import { normalizeAttribution, observedUnknown } from './attribution';
 import { computeCycle, cycleIdFor, validateSleepInput, DAY_MS } from './time';
 import { uniqueCycleId } from './cycleIds';
+import { endedSession } from './cycles';
 
 type RetainedPart = 'before' | 'after';
 
@@ -353,9 +354,7 @@ export function planReconstruction(
             closedAtMs: start,
             lifecycle: 'closed' as const,
             unknownIntervals: previousUnknown,
-            session: c.session
-              ? { ...c.session, status: 'ended' as const, segments: numbered(before) }
-              : null,
+            session: endedSession(c, start, numbered(before)),
             updatedAtMs: asOfMs,
           },
         ];

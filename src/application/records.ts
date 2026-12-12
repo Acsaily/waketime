@@ -3,6 +3,7 @@ import type { AppData } from './recordCodec';
 import {
   computeCycle,
   repairWakeGap,
+  reconcileGlobalUnknown,
   sanitizeSegments,
   closeForNextSleep,
   type Cycle,
@@ -74,7 +75,7 @@ export function applyLiveState(data: AppData, live: LiveState, nowMs: number): A
     .map((c) => (c.lifecycle === 'needs-review' ? c : closeForNextSleep(c, live.sleepAtMs, nowMs)));
 
   const sorted = [...cycles, cycle].sort((a, b) => b.wakeAtMs - a.wakeAtMs);
-  return {
+  return reconcileGlobalUnknown({
     ...data,
     settings: {
       ...data.settings,
@@ -84,7 +85,7 @@ export function applyLiveState(data: AppData, live: LiveState, nowMs: number): A
       ),
     },
     cycles: sorted,
-  };
+  });
 }
 
 export function updateCycle(

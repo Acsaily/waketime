@@ -234,6 +234,7 @@ describe('legacy explicit portable reconstruction', () => {
     );
     const retained = plan.candidate.cycles.find((c) => c.id === 'local')!;
     expect(retained.closedAtMs).toBe(T - 7.5 * H);
+    expect(retained.session?.startedAtMs).toBe(T - 10 * H);
     expect(retained.session?.segments).toMatchObject([
       localCycle.session!.segments[0],
       {

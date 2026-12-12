@@ -32,11 +32,40 @@ export function subtractUnknown(
     return [
       ...(left ? [{ ...u, endAtMs: span.startAtMs }] : []),
       ...(end > span.endAtMs
-        ? [{ ...u, id: left ? crypto.randomUUID() : u.id, startAtMs: span.endAtMs }]
+        ? [
+            {
+              ...u,
+              id: !left
+                ? u.id
+                : u.cycleId === null
+                  ? `${u.id}:split:${span.endAtMs}`
+                  : crypto.randomUUID(),
+              startAtMs: span.endAtMs,
+            },
+          ]
         : []),
     ];
   });
 }
+// Global gaps cover only time with no owner. A cycle owns main sleep and its
+// waking window, including pauses already represented on the cycle itself.
+export function reconcileGlobalUnknown<T extends ActivityHistory>(data: T): T {
+  if (!data.unknownIntervals?.length) return data;
+  let remaining = data.unknownIntervals;
+  for (const c of data.cycles) {
+    remaining = subtractUnknown(remaining, {
+      startAtMs: c.sleepAtMs,
+      endAtMs: c.closedAtMs ?? Infinity,
+    });
+    if (!remaining.length) break;
+  }
+  for (const activity of data.activities ?? []) {
+    if (!remaining.length) break;
+    remaining = subtractUnknown(remaining, activity);
+  }
+  return { ...data, unknownIntervals: remaining };
+}
+
 function release(ranges: UnconfirmedInterval[], s: Segment, cycleId: string | null) {
   const joined: UnconfirmedInterval[] = [];
   const extra: UnconfirmedInterval = {

@@ -8,6 +8,8 @@ import {
   DAY_MS,
   computeCycle,
   closeForNextSleep,
+  reconcileGlobalUnknown,
+  sanitizeCycle,
   validUnknownIntervals,
   uniqueCycleId,
   type Cycle,
@@ -268,7 +270,7 @@ export function buildRestoredData(
     )
   )
     throw Error('独立活动与恢复记录重叠，请先核对时间');
-  return {
+  return reconcileGlobalUnknown({
     ...current,
     ...(activities.length || current.activities ? { activities } : {}),
     settings: {
@@ -286,10 +288,12 @@ export function buildRestoredData(
               ? backup.unknownIntervals
               : [
                   ...new Map(
-                    [...(current.unknownIntervals ?? []), ...backup.unknownIntervals].map((u) => [
-                      u.id,
-                      u,
-                    ]),
+                    // A local gap may already have been split by a correction. Replacing
+                    // its retained first piece would recreate all the other pieces.
+                    (sameId === 'local'
+                      ? [...backup.unknownIntervals, ...(current.unknownIntervals ?? [])]
+                      : [...(current.unknownIntervals ?? []), ...backup.unknownIntervals]
+                    ).map((u) => [u.id, u]),
                   ).values(),
                 ],
         }
@@ -309,7 +313,7 @@ export function buildRestoredData(
                 ],
         }
       : {}),
-  };
+  });
 }
 
 export interface RestoreIntent {
@@ -504,7 +508,8 @@ function adjustMigrationCycle(
       : null,
     updatedAtMs: asOfMs,
   };
-  return withMigrationUnknown(result, closedAtMs ?? horizon);
+  const adjusted = withMigrationUnknown(result, closedAtMs ?? horizon);
+  return incoming ? adjusted : sanitizeCycle(adjusted);
 }
 
 export interface RestorePlan {

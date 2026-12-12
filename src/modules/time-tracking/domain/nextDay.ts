@@ -1,6 +1,7 @@
 import { PRE_SLEEP_CATEGORY } from '../../classification/index';
 import type { Cycle, Segment, UnconfirmedInterval } from './model';
 import { numbered, retainSegmentOutsideSleep } from './reconstruction';
+import { endedSession } from './cycles';
 import { categoryOf } from './segments';
 import type { CycleTimes } from './time';
 
@@ -104,6 +105,17 @@ export function cutForNextDay(old: Cycle, nextId: string, sleep: CycleTimes, now
     // The prior cycle's missed-sleep cutoff is not a new-cycle pause. Other
     // unknown intervals (including a real gap) still own their surviving time.
     if (u === automaticCutoff && start < u.startAtMs) continue;
+    // A history-only import projects missing time indefinitely until the user
+    // resumes. Recording a new wake supersedes that projection, not bounded
+    // gaps, actual pauses, or a timeline with independent post-wake activity.
+    if (
+      old.closedAtMs === null &&
+      old.lifecycle === 'needs-review' &&
+      u.reason === 'migration-gap' &&
+      u.endAtMs === null &&
+      !next.length
+    )
+      continue;
     if ((u.endAtMs ?? now) > Math.max(end, u.startAtMs))
       nextUnknown.push({
         ...u,
@@ -127,9 +139,7 @@ export function cutForNextDay(old: Cycle, nextId: string, sleep: CycleTimes, now
       lifecycle: 'closed' as const,
       ...(previousReview ? { reviewBoundary: previousReview } : {}),
       unknownIntervals: previousUnknown,
-      session: old.session
-        ? { ...old.session, status: 'ended' as const, segments: numbered(previous) }
-        : null,
+      session: endedSession(old, start, numbered(previous)),
       updatedAtMs: now,
     },
     segments: next,

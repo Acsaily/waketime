@@ -87,6 +87,22 @@ async function setup(initial = idle, at = now) {
     async getState() {
       return structuredClone(state);
     },
+    async startCycle({ cycleId, sleepAtMs, wakeAtMs }) {
+      state = {
+        ...ended,
+        cycleId,
+        wakeAtMs,
+        sleepAtMs,
+        status: 'running',
+        sessionStartedAtMs: at,
+        targetAtMs: sleepAtMs + 24 * H,
+        reviewBoundary: { limitAtMs: wakeAtMs + 24 * H, confirmations: [] },
+        segments: [segment('first', wakeAtMs, 0)],
+        unknownIntervals: [],
+        revision: state.revision! + 1,
+      };
+      return structuredClone(state);
+    },
     async captureBackupState() {
       return { state: structuredClone(state), capturedAtMs: at };
     },
@@ -537,6 +553,230 @@ it('can resume after exporting a partially filled history-only tail before start
     [day + 16 * H, now],
   ]);
 });
+
+const nextWake = day + 34 * H;
+const afternoon = day + 40 * H;
+const night = { sleepAtMs: day + 26 * H, wakeAtMs: nextWake, sleepDurationMs: 8 * H };
+
+it('removes undone global time on first start, keeping only the part before bedtime through restore', async () => {
+  const f = await setup(idle, afternoon);
+  await f.app.saveActivity(activity(25, 30));
+  await f.app.saveActivity(activity(28, 30), f.app.getSnapshot().data.activities![0]);
+  await f.app.saveActivity(null, f.app.getSnapshot().data.activities![0]);
+  await f.app.exportRecords('backup');
+  const stale = f.backup();
+  expect(stale.unknownIntervals).toMatchObject([
+    { startAtMs: day + 25 * H, endAtMs: day + 30 * H },
+  ]);
+  await f.app.startCycle(night);
+  const expected = [{ startAtMs: day + 25 * H, endAtMs: night.sleepAtMs }];
+  expect(f.app.getSnapshot().data.unknownIntervals).toMatchObject(expected);
+  const reopened = await f.open();
+  await reopened.exportRecords('backup');
+  expect(f.backup().unknownIntervals).toMatchObject(expected);
+  const copy = await setup(idle, afternoon);
+  await copy.app.restore(f.backup(), 'merge', {});
+  await copy.app.restore(stale, 'merge', {});
+  const data = (await copy.open()).getSnapshot().data;
+  expect(data.unknownIntervals).toMatchObject(expected);
+  expect(
+    buildCalendarDayTotals(
+      data.cycles,
+      afternoon,
+      data.unknownIntervals,
+      afternoon,
+      data.activities,
+    ).get(dateKeyOfMs(afternoon)),
+  ).toMatchObject({ sleepMs: 8 * H, totalMs: 6 * H, unknownMs: H });
+});
+
+it.each(['first', 'subsequent'])(
+  'keeps the post-wake portion of an undone independent activity on %s sleep',
+  async (mode) => {
+    const f = await setup(idle, afternoon);
+    if (mode === 'subsequent') {
+      const c = { ...full.cycles[0], closedAtMs: last, unknownIntervals: [] };
+      await f.app.restore({ cycles: [c], categories: [] }, 'merge', {});
+    }
+    await f.app.saveActivity(activity(33, 36));
+    await f.app.saveActivity(null, f.app.getSnapshot().data.activities![0]);
+    if (mode === 'first') await f.app.startCycle(night);
+    else await f.app.beginNextCycle(night);
+    const reopened = await f.open();
+    const data = reopened.getSnapshot().data;
+    expect(data.unknownIntervals).toEqual([]);
+    expect(data.cycles[0].unknownIntervals).toMatchObject([
+      { cycleId: data.cycles[0].id, startAtMs: nextWake, endAtMs: nextWake + 2 * H },
+    ]);
+    expect(f.live().unknownIntervals).toEqual(data.cycles[0].unknownIntervals);
+    expect(f.live().segments).toMatchObject([{ startAtMs: nextWake + 2 * H, endAtMs: 0 }]);
+    expect(
+      buildCalendarDayTotals(data.cycles, afternoon, data.unknownIntervals).get(
+        dateKeyOfMs(afternoon),
+      ),
+    ).toMatchObject({ sleepMs: 8 * H, totalMs: 4 * H, unknownMs: 2 * H });
+    await reopened.exportRecords('backup');
+    expect(f.backup().cycles[0].unknownIntervals).toEqual(f.live().unknownIntervals);
+  },
+);
+
+it('splits a restored global gap around a closed cycle and an independent activity only once', async () => {
+  const f = await setup(idle, afternoon);
+  const c = { ...full.cycles[0], closedAtMs: last, unknownIntervals: [] };
+  await f.app.restore({ cycles: [c], categories: [] }, 'merge', {});
+  await f.app.saveActivity(activity(14, 16));
+  const oldBackup = readRestoreBackup({
+    ...defaultData(),
+    unknownIntervals: [
+      {
+        id: 'older',
+        cycleId: null,
+        reason: 'missed-recording',
+        startAtMs: day,
+        endAtMs: day + 30 * H,
+      },
+    ],
+  });
+  await f.app.restore(oldBackup, 'merge', {});
+  const initial = f.app.getSnapshot().data.unknownIntervals;
+  await f.app.restore(oldBackup, 'merge', {});
+  expect(f.app.getSnapshot().data.unknownIntervals).toEqual(initial);
+  const before = f.app.getSnapshot().data;
+  expect(before.unknownIntervals?.map((u) => [u.startAtMs, u.endAtMs])).toEqual([
+    [day, day + 2 * H],
+    [last, day + 14 * H],
+    [day + 16 * H, day + 30 * H],
+  ]);
+  await f.app.beginNextCycle(night);
+  const saved = (await f.open()).getSnapshot().data;
+  expect(saved.unknownIntervals?.map((u) => [u.startAtMs, u.endAtMs])).toEqual([
+    [day, day + 2 * H],
+    [last, day + 14 * H],
+    [day + 16 * H, night.sleepAtMs],
+  ]);
+  expect(new Set(saved.unknownIntervals?.map((u) => u.id)).size).toBe(3);
+});
+
+it.each(['manual', 'derived'])(
+  'starts at actual wake after detached history, without inheriting its open migration gap: %s',
+  async (mode) => {
+    const f = await setup(idle, afternoon);
+    const c = structuredClone(full.cycles[0]);
+    c.session!.segments[0].endAtMs = day + 15 * H;
+    c.unknownIntervals =
+      mode === 'manual' ? [] : [{ ...ended.unknownIntervals![0], startAtMs: day + 15 * H }];
+    await f.app.restore({ ...full, cycles: [c] }, 'merge', {});
+    expect(f.app.getSnapshot().data.cycles[0].unknownIntervals?.at(-1)).toMatchObject({
+      reason: 'migration-gap',
+      endAtMs: null,
+    });
+    await f.app.beginNextCycle(
+      mode === 'manual' ? night : { wakeAtMs: nextWake, sleepDurationMs: 8 * H },
+    );
+    const app = await f.open();
+    const data = app.getSnapshot().data;
+    expect(data.cycles[0].session?.segments).toMatchObject([{ startAtMs: nextWake, endAtMs: 0 }]);
+    expect(data.cycles[0].unknownIntervals).toEqual([]);
+    expect(data.cycles[1].unknownIntervals?.map((u) => [u.startAtMs, u.endAtMs])).toEqual(
+      mode === 'manual'
+        ? [[day + 15 * H, night.sleepAtMs]]
+        : [
+            [day + 15 * H, now],
+            [now, night.sleepAtMs],
+          ],
+    );
+    expect(
+      buildCalendarDayTotals(data.cycles, afternoon, data.unknownIntervals).get(
+        dateKeyOfMs(afternoon),
+      ),
+    ).toMatchObject({ sleepMs: 8 * H, totalMs: 6 * H, unknownMs: 2 * H });
+    await app.exportRecords('backup');
+    expect(f.backup().timerState?.segments).toEqual(data.cycles[0].session?.segments);
+  },
+);
+
+it('keeps a bounded gap ending after wake and starts at its end instead of the migration horizon', async () => {
+  const f = await setup(idle, afternoon);
+  const c = structuredClone(full.cycles[0]);
+  c.unknownIntervals = [
+    { ...ended.unknownIntervals![0], reason: 'missed-recording', endAtMs: nextWake + 2 * H },
+    {
+      id: 'day:not-resumed',
+      cycleId: 'day',
+      reason: 'migration-gap',
+      startAtMs: nextWake + 2 * H,
+      endAtMs: null,
+    },
+  ];
+  c.lifecycle = 'needs-review';
+  await f.app.restore({ cycles: [c], categories: [] }, 'merge', {});
+  await f.app.beginNextCycle(night);
+  expect(f.live().unknownIntervals).toMatchObject([
+    { id: 'gap', startAtMs: nextWake, endAtMs: nextWake + 2 * H },
+  ]);
+  expect(f.live().segments).toMatchObject([{ startAtMs: nextWake + 2 * H, endAtMs: 0 }]);
+});
+
+it('keeps a real post-wake pause after the last measured activity', async () => {
+  const f = await setup(
+    { ...ended, unknownIntervals: [], segments: [segment('old', wake, nextWake + H)] },
+    afternoon,
+  );
+  await f.app.beginNextCycle(night);
+  expect(f.live().unknownIntervals).toMatchObject([
+    { startAtMs: nextWake + H, endAtMs: afternoon },
+  ]);
+  expect(f.live().segments.at(-1)?.startAtMs).toBe(afternoon);
+});
+
+it.each([11, -9])(
+  'normalizes only an out-of-bounds prior session on settlement clipping (offset %i)',
+  async (offset) => {
+    const f = await setup(idle, afternoon);
+    const confirmation = { startAtMs: nextWake, endAtMs: nextWake + H, resumeAtMs: nextWake + H };
+    const c = applyLiveState(
+      defaultData(),
+      {
+        ...ended,
+        sessionStartedAtMs: day + (24 + offset) * H,
+        unknownIntervals: [],
+        reviewBoundary: { limitAtMs: day + 47 * H, confirmations: [confirmation] },
+        segments: [
+          segment('old', wake, day + 27 * H, 'work', '睡前备注'),
+          { ...segment('later', day + 27 * H, day + 36 * H, 'daily', '醒后备注'), seq: 2 },
+        ],
+      },
+      afternoon,
+    ).cycles[0];
+    await f.app.restore(
+      { cycles: [{ ...c, closedAtMs: day + 36 * H }], categories: [] },
+      'merge',
+      {},
+    );
+    expect(await f.app.beginNextCycle(night)).toBeUndefined();
+    const app = await f.open();
+    await app.exportRecords('backup');
+    const copy = await setup(idle, afternoon);
+    await copy.app.restore(f.backup(), 'merge', {});
+    const [fresh, prior] = (await copy.open()).getSnapshot().data.cycles;
+    expect(prior.closedAtMs).toBe(night.sleepAtMs);
+    expect(prior.session).toMatchObject({
+      startedAtMs: offset === 11 ? wake : day + 15 * H,
+      segments: [{ id: 'old', endAtMs: night.sleepAtMs, note: '睡前备注' }],
+    });
+    expect(fresh.session?.startedAtMs).toBe(nextWake);
+    expect(fresh.session?.segments[0]).toMatchObject({
+      id: 'later',
+      startAtMs: nextWake,
+      endAtMs: day + 36 * H,
+      note: '醒后备注',
+    });
+    expect(fresh.reviewBoundary?.confirmations).toEqual([confirmation]);
+    expect(f.live().unknownIntervals).toMatchObject([
+      { startAtMs: day + 36 * H, endAtMs: afternoon },
+    ]);
+  },
+);
 
 it('retains a note created exactly at capture when resuming later, without claiming the gap', async () => {
   const f = await setup(idle, now + H);

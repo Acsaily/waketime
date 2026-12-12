@@ -1,5 +1,5 @@
 import { PRE_SLEEP_CATEGORY } from '../../classification/index';
-import type { Cycle } from './model';
+import type { Cycle, Segment, TimerSession } from './model';
 import { categoryOf, repairWakeGap, sanitizeSegments } from './segments';
 
 /** 旧数据自愈：把一天里所有段洗干净 */
@@ -11,6 +11,8 @@ export function sanitizeCycle(cycle: Cycle): Cycle {
     cycle.id,
     cycle.unknownIntervals,
   );
+  if (cycle.lifecycle === 'closed' && cycle.closedAtMs !== null && cycle.session.status === 'ended')
+    return { ...cycle, session: endedSession(cycle, cycle.closedAtMs, segments) };
   // 数量没变也可能顺序/内容变了，这里统一返回新对象，保证调用方拿到干净数据
   return { ...cycle, session: { ...cycle.session, segments } };
 }
@@ -44,6 +46,18 @@ export function latestRecordedBoundary(
   return latest;
 }
 
+/** A later restart can belong to time cut away by the newly recorded night. */
+export function endedSession(c: Cycle, close: number, segments: Segment[]): TimerSession | null {
+  if (!c.session) return null;
+  const original = c.session.startedAtMs;
+  const startedAtMs =
+    original >= c.wakeAtMs && original <= close
+      ? original
+      : (segments.find((s) => s.startAtMs >= c.wakeAtMs && s.startAtMs < close)?.startAtMs ??
+        c.wakeAtMs);
+  return { ...c.session, status: 'ended', startedAtMs, segments };
+}
+
 /** 新周期开始时封口旧周期，且只给最后的未分类开放尾段标记睡前时间。 */
 export function closeForNextSleep(c: Cycle, sleepAtMs: number, nowMs: number): Cycle {
   if (c.closedAtMs !== null || c.wakeAtMs >= sleepAtMs) return c;
@@ -73,7 +87,7 @@ export function closeForNextSleep(c: Cycle, sleepAtMs: number, nowMs: number): C
             .filter((u) => u.endAtMs > u.startAtMs),
         }
       : {}),
-    session: c.session ? { ...c.session, status: 'ended' as const, segments: segs } : null,
+    session: endedSession(c, sleepAtMs, segs),
     updatedAtMs: nowMs,
   };
 }

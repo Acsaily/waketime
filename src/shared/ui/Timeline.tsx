@@ -66,6 +66,7 @@ export function Timeline({
               ) : null}
             </div>
             <div className="timeline-duration">
+              {window && crossDay ? '当日 ' : ''}
               {duration < 60_000 ? '<1m' : formatHuman(duration)}
             </div>
           </>

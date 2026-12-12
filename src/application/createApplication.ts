@@ -5,6 +5,7 @@ import {
   resumeCycle,
   reviewCycle,
   assignActivities,
+  reconcileGlobalUnknown,
   overlapMessage,
   type ActivityInput,
   cycleIdFor,
@@ -203,6 +204,16 @@ export function createApplication({
       publish({ ready: true });
     })());
 
+  // An undone independent activity can straddle the new wake. Only its
+  // bounded post-wake portion remains unknown in the new timer.
+  function boundedWakeGaps(data: AppData, wakeAtMs: number) {
+    return (data.unknownIntervals ?? []).flatMap((u) =>
+      u.endAtMs !== null && u.endAtMs > wakeAtMs
+        ? [{ ...u, startAtMs: Math.max(u.startAtMs, wakeAtMs), endAtMs: u.endAtMs }]
+        : [],
+    );
+  }
+
   const startCycle = (input: NewSleepInput) =>
     queueEdit(async () => {
       requireWritable();
@@ -221,6 +232,12 @@ export function createApplication({
         throw new Error(
           `入睡时间不能早于或等于已有记录的最后时间（${formatDateTime(boundary)}），会和当前活动重叠。`,
         );
+      }
+      // Native startCycle can only open one uninterrupted segment. Use the
+      // atomic replacement path for a first timer that already has gaps.
+      if (boundedWakeGaps(snapshot.data, input.wakeAtMs).length) {
+        await saveNextCycle(input, undefined, null);
+        return;
       }
       const requestedId =
         (input as NewSleepInput & { cycleId?: string }).cycleId ?? cycleIdFor(input.wakeAtMs);
@@ -273,7 +290,7 @@ export function createApplication({
   async function saveNextCycle(
     input: NewSleepInput,
     approved?: NextDayReview,
-    expectedCycleId?: string,
+    expectedCycleId?: string | null,
     refreshConflict = true,
   ): Promise<NextDayReview | void> {
     requireWritable();
@@ -284,7 +301,7 @@ export function createApplication({
     if (current.maintenanceOperationId) throw new Error('恢复尚未完成，请重新打开 App');
     const now = clock.now();
     const old = current.status === 'idle' ? undefined : current;
-    if (expectedCycleId !== undefined && old?.cycleId !== expectedCycleId)
+    if (expectedCycleId !== undefined && (old?.cycleId ?? null) !== expectedCycleId)
       throw new Error('当前作息周期已变化，请关闭表单后重新打开');
     const wakeAtMs = input.wakeAtMs;
     const sleepAtMs = input.sleepAtMs ?? wakeAtMs - input.sleepDurationMs;
@@ -384,7 +401,12 @@ export function createApplication({
       (a, b) => a.startAtMs - b.startAtMs,
     );
     const unknown = cut?.unknown ?? [];
-    if (standalone.length || (detached && segments.length)) {
+    for (const gap of boundedWakeGaps(before, wakeAtMs)) {
+      if (gap.endAtMs > now) throw Error('待确认时间晚于当前时间，请先核对设备时间');
+      unknown.push({ ...gap, cycleId });
+    }
+    const stopped = Boolean(detached) || (old?.status === 'ended' && old.lifecycle === 'active');
+    if (standalone.length || (stopped && segments.length)) {
       let cursor = wakeAtMs;
       for (const fact of [...segments, ...unknown].sort((a, b) => a.startAtMs - b.startAtMs)) {
         if (fact.startAtMs < cursor) throw Error('醒后已有活动重叠，请核对时间');
@@ -406,13 +428,10 @@ export function createApplication({
           endAtMs: now,
           reason: 'missed-recording',
         });
-      unknown.sort((a, b) => a.startAtMs - b.startAtMs);
     }
+    unknown.sort((a, b) => a.startAtMs - b.startAtMs);
     const openAt = Math.max(
       wakeAtMs,
-      (detached || (old?.status === 'ended' && old.lifecycle === 'active')) && segments.length
-        ? now
-        : wakeAtMs,
       ...segments.map((s) => s.endAtMs || s.startAtMs),
       ...unknown.map((u) => u.endAtMs ?? now),
     );
@@ -467,16 +486,6 @@ export function createApplication({
           ...before,
           ...(standalone.length
             ? { activities: before.activities!.filter((s) => !standalone.includes(s)) }
-            : {}),
-          ...(globalOverlap
-            ? {
-                // The newly entered cycle owns the timeline from main sleep onward.
-                // Keep the earlier portion of global missing-time attribution.
-                unknownIntervals: before.unknownIntervals!.flatMap((u) => {
-                  if ((u.endAtMs ?? Infinity) <= sleepAtMs) return [u];
-                  return u.startAtMs < sleepAtMs ? [{ ...u, endAtMs: sleepAtMs }] : [];
-                }),
-              }
             : {}),
           cycles: bounded.map((c) => {
             if (c.id !== oldCycle?.id) return c;
@@ -825,46 +834,13 @@ export function createApplication({
       const before = snapshot.data;
       const base = current ? applyLiveState(before, current, asOfMs) : before;
       const result = planReconstruction(base.cycles, inputs, asOfMs);
-      // New cycles own their observed span (including their own unknown tail).
-      // Remove that span from global unknown attribution, retaining outside pieces.
-      const reassigned = [
-        ...inputs.map((input) => ({ start: input.sleepAtMs, end: input.wakeAtMs })),
-        ...result.cycles
-          .filter((c) => !base.cycles.some((old) => old.id === c.id))
-          .map((c) => ({ start: c.sleepAtMs, end: c.closedAtMs ?? Infinity })),
-      ];
-      const globalUnknown = result.conflicts.length
-        ? base.unknownIntervals
-        : base.unknownIntervals?.flatMap((u) => {
-            let parts = [u];
-            for (const span of reassigned) {
-              parts = parts.flatMap((p) => {
-                if (p.startAtMs >= span.end || (p.endAtMs ?? Infinity) <= span.start) return [p];
-                const before = p.startAtMs < span.start;
-                return [
-                  ...(before ? [{ ...p, endAtMs: span.start }] : []),
-                  ...((p.endAtMs ?? Infinity) > span.end
-                    ? [
-                        {
-                          ...p,
-                          id: before ? `${p.id}:split:${span.end}` : p.id,
-                          startAtMs: span.end,
-                        },
-                      ]
-                    : []),
-                ];
-              });
-            }
-            return parts;
-          });
       const reconstructed = {
         ...base,
-        ...(globalUnknown ? { unknownIntervals: globalUnknown } : {}),
         cycles: [...result.cycles].sort((a, b) => b.wakeAtMs - a.wakeAtMs),
       };
       const candidate = result.conflicts.length
         ? reconstructed
-        : assignActivities(reconstructed, asOfMs);
+        : reconcileGlobalUnknown(assignActivities(reconstructed, asOfMs));
       const oldActive = base.cycles.find((c) => c.id === current?.cycleId);
       const updatedActive = candidate.cycles.find((c) => c.id === current?.cycleId);
       let nativeCandidate: LiveState | undefined;
