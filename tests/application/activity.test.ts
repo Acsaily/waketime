@@ -11,6 +11,7 @@ import {
 import { createRecordStore } from '../../src/infrastructure/recordStore';
 import { buildCalendarDayTotals, dateKeyOfMs } from '../../src/modules/analytics/index';
 import { H, segment } from '../fixtures';
+import { summarizeCycle } from '../../src/modules/time-tracking/index';
 
 const day = new Date(2026, 10, 17).getTime();
 const wake = day + 10 * H;
@@ -259,6 +260,294 @@ it('keeps independent activity without a fake sleep, then assigns it once on rec
   await app.resumeLocal(f.live().cycleId);
   expect(f.live().segments.at(-1)?.startAtMs).toBe(now);
 });
+const cutoff = day + 22 * H;
+const bedtime = day + 23 * H;
+const morning = day + 32 * H;
+const submit = morning + H / 4;
+const mainSleep = { sleepAtMs: bedtime, wakeAtMs: morning, sleepDurationMs: 9 * H };
+function atCutoff(limit = cutoff): LiveState {
+  const woke = limit - 24 * H;
+  return {
+    ...ended,
+    wakeAtMs: woke,
+    sleepAtMs: woke - 8 * H,
+    targetAtMs: limit - 8 * H,
+    sessionStartedAtMs: woke,
+    lifecycle: 'needs-review',
+    reviewBoundary: { limitAtMs: limit, blockedAtMs: limit, confirmations: [] },
+    segments: [
+      {
+        ...segment('work', woke, day + 21 * H, 'work', '完成事项'),
+        origin: 'explicit',
+        confirmation: 'confirmed',
+      },
+      {
+        ...segment('tail', day + 21 * H, limit, 'unclassified', ''),
+        seq: 2,
+        source: 'app',
+        origin: 'inferred',
+        confirmation: 'inferred',
+      },
+    ],
+    unknownIntervals: [
+      {
+        id: `day:unknown:${limit}`,
+        cycleId: 'day',
+        startAtMs: limit,
+        endAtMs: null,
+        reason: 'missed-recording',
+      },
+    ],
+  };
+}
+
+it.each(['manual', 'duration'])(
+  'settles a night after an automatic cutoff from wake, including backup and reopening: %s',
+  async (mode) => {
+    const initial = atCutoff();
+    const f = await setup(initial, submit);
+    await f.app.updateSleepMetrics('day', {
+      sleepMetrics: { score: 78, reportedTotalMs: 8 * H, note: '旧睡眠' },
+      screenshotPath: 'sleep-shots/synthetic.png',
+    });
+    const input = {
+      ...mainSleep,
+      ...(mode === 'duration' ? { sleepAtMs: undefined } : {}),
+      score: 85,
+      note: '新睡眠',
+    };
+    expect(await f.app.beginNextCycle(input, undefined, 'day')).toBeUndefined();
+    const reopened = await f.open();
+    const data = reopened.getSnapshot().data;
+    const [fresh, old] = data.cycles;
+    expect(old).toMatchObject({
+      closedAtMs: bedtime,
+      lifecycle: 'closed',
+      reviewBoundary: { limitAtMs: cutoff },
+      screenshotPath: 'sleep-shots/synthetic.png',
+      sleepMetrics: { score: 78, note: '旧睡眠' },
+    });
+    expect(old.session!.segments).toEqual(initial.segments);
+    expect(old.unknownIntervals).toEqual([{ ...initial.unknownIntervals![0], endAtMs: bedtime }]);
+    expect(f.live()).toMatchObject({
+      status: 'running',
+      sessionStartedAtMs: morning,
+      reviewBoundary: { limitAtMs: morning + 24 * H },
+      unknownIntervals: [],
+      segments: [{ startAtMs: morning, endAtMs: 0, category: 'unclassified' }],
+    });
+    expect(fresh.session!.segments).toEqual(f.live().segments);
+    expect(fresh.sleepMetrics).toMatchObject({ score: 85, note: '新睡眠' });
+    expect(summarizeCycle(old, submit)).toMatchObject({ awakeMs: 24 * H, unknownMs: H });
+    expect(summarizeCycle(fresh, submit)).toMatchObject({
+      totalSleepMs: 9 * H,
+      awakeMs: H / 4,
+      unknownMs: 0,
+    });
+    const totals = buildCalendarDayTotals(data.cycles, submit);
+    expect(totals.get(dateKeyOfMs(day))).toMatchObject({
+      totalMs: 22 * H,
+      sleepMs: H,
+      unknownMs: H,
+    });
+    expect(totals.get(dateKeyOfMs(morning))).toMatchObject({
+      totalMs: H / 4,
+      sleepMs: 8 * H,
+      unknownMs: 0,
+    });
+    await reopened.exportRecords('backup');
+    const copy = await setup(idle, submit);
+    const plan = await copy.app.previewRestore(
+      f.backup(),
+      { historyMode: 'merge', currentMode: 'resume-backup' },
+      {},
+      { cycleId: fresh.id, confirmGapAwake: false },
+    );
+    await copy.app.commitRestore(plan);
+    const restored = (await copy.open()).getSnapshot().data;
+    expect(restored.cycles[1].unknownIntervals).toEqual(old.unknownIntervals);
+    expect(summarizeCycle(restored.cycles[0], submit)).toMatchObject({
+      awakeMs: H / 4,
+      unknownMs: 0,
+    });
+    expect(copy.live().segments.filter((s) => !s.endAtMs)).toHaveLength(1);
+    expect(copy.live().reviewBoundary?.limitAtMs).toBe(morning + 24 * H);
+    await expect(reopened.beginNextCycle(input, undefined, 'day')).rejects.toThrow('周期已变化');
+    expect(f.live().segments).toEqual(fresh.session!.segments);
+  },
+);
+
+it.each([bedtime - 1, bedtime, bedtime + 1, morning - 1, morning, morning + 1])(
+  'respects the exact millisecond boundary of cutoff %i',
+  async (limit) => {
+    const f = await setup(atCutoff(limit), submit);
+    await f.app.beginNextCycle(mainSleep);
+    const [fresh, old] = f.app.getSnapshot().data.cycles;
+    expect(old.unknownIntervals?.map((u) => [u.startAtMs, u.endAtMs])).toEqual(
+      limit < bedtime ? [[limit, bedtime]] : [],
+    );
+    expect(old.session!.segments.at(-1)!.endAtMs).toBe(Math.min(limit, bedtime));
+    expect(fresh.unknownIntervals).toEqual([]);
+    expect(fresh.session!.segments).toMatchObject([{ startAtMs: morning, endAtMs: 0 }]);
+  },
+);
+
+it('retains only pre-sleep gaps after partial backfill and a concurrent revision change', async () => {
+  const f = await setup(atCutoff(), submit);
+  const start = cutoff + 600123,
+    end = bedtime - 900321;
+  await f.app.saveActivity({ startAtMs: start, endAtMs: end, note: '读书', category: 'daily' });
+  expect(f.live().reviewBoundary).toMatchObject({ limitAtMs: cutoff, blockedAtMs: end });
+  await expect(f.app.resumeLocal('day')).rejects.toThrow('安全');
+  f.race();
+  await f.app.beginNextCycle(mainSleep);
+  const [fresh, old] = (await f.open()).getSnapshot().data.cycles;
+  expect(old.session!.segments[0].note).toBe('通知');
+  expect(old.session!.segments.at(-1)).toMatchObject({
+    backfilled: true,
+    startAtMs: start,
+    endAtMs: end,
+    note: '读书',
+  });
+  expect(old.unknownIntervals!.map((u) => [u.startAtMs, u.endAtMs])).toEqual([
+    [cutoff, start],
+    [end, bedtime],
+  ]);
+  expect(fresh.session!.segments).toMatchObject([{ startAtMs: morning, endAtMs: 0 }]);
+  expect(fresh.unknownIntervals).toEqual([]);
+});
+
+it('recovers the wake-anchored rollover from the native commit without duplicating an activity or an interval', async () => {
+  const f = await setup(atCutoff(), submit);
+  await f.app.saveActivity(activity(22, 22.25, '晚餐'));
+  await f.app.saveActivity(activity(22.5, 22.75, '散步'));
+  f.fail(true);
+  await expect(f.app.beginNextCycle(mainSleep, undefined, 'day')).rejects.toThrow('重新打开');
+  expect(f.live().segments).toMatchObject([{ startAtMs: morning, endAtMs: 0 }]);
+  const id = f.live().segments[0].id;
+  f.fail(false);
+  const opened = await f.open();
+  const [fresh, old] = opened.getSnapshot().data.cycles;
+  expect(fresh.session!.segments).toMatchObject([{ id, startAtMs: morning, endAtMs: 0 }]);
+  expect(fresh.unknownIntervals).toEqual([]);
+  expect(old.session!.segments.slice(-2).map((s) => s.note)).toEqual(['晚餐', '散步']);
+  expect(old.unknownIntervals!.map((u) => [u.startAtMs, u.endAtMs])).toEqual([
+    [day + 22.25 * H, day + 22.5 * H],
+    [day + 22.75 * H, bedtime],
+  ]);
+  expect((await f.open()).getSnapshot().data.cycles).toEqual([fresh, old]);
+});
+
+it('does not erase the gaps on either side of a real post-wake backfill', async () => {
+  const f = await setup(atCutoff(), submit);
+  const start = morning + 120001,
+    end = morning + 360002;
+  await f.app.saveActivity({ startAtMs: start, endAtMs: end, note: '早餐', category: 'daily' });
+  await f.app.beginNextCycle(mainSleep);
+  expect(f.live().segments).toMatchObject([
+    { startAtMs: start, endAtMs: end, note: '早餐' },
+    { startAtMs: submit, endAtMs: 0 },
+  ]);
+  expect(f.live().unknownIntervals!.map((u) => [u.startAtMs, u.endAtMs])).toEqual([
+    [morning, start],
+    [end, submit],
+  ]);
+  expect(summarizeCycle((await f.open()).getSnapshot().data.cycles[0], submit).awakeMs).toBe(
+    end - start,
+  );
+});
+
+it.each(['clock', 'nap', 'earlier pause', 'bounded'] as const)(
+  'does not erase %s evidence by matching the cutoff time alone',
+  async (kind) => {
+    const frozen = atCutoff();
+    const gap = frozen.unknownIntervals![0];
+    if (kind === 'clock') {
+      gap.reason = 'clock-uncertain';
+      frozen.clockAnomaly = true;
+    }
+    if (kind === 'nap') {
+      frozen.reviewBoundary!.blockedDuringNap = true;
+      frozen.segments[1].category = 'sleep';
+    }
+    if (kind === 'earlier pause') {
+      gap.startAtMs -= 1;
+      frozen.segments[1].endAtMs = gap.startAtMs;
+      frozen.reviewBoundary!.blockedAtMs = gap.startAtMs;
+    }
+    if (kind === 'bounded') gap.endAtMs = morning + 12345;
+    const f = await setup(frozen, submit);
+    await f.app.beginNextCycle(mainSleep);
+    const until = gap.endAtMs ?? submit;
+    expect(f.live().unknownIntervals).toMatchObject([
+      { reason: gap.reason, startAtMs: morning, endAtMs: until },
+    ]);
+    expect(f.live().segments).toMatchObject([{ startAtMs: until, endAtMs: 0 }]);
+  },
+);
+
+it('keeps the real stop after wake even when the old safety limit was reached during the pause', async () => {
+  const limit = morning + 420000;
+  const stopped = morning + 60001;
+  const prior = atCutoff(limit);
+  prior.segments[1].endAtMs = stopped;
+  prior.unknownIntervals!.unshift({
+    id: 'pause',
+    cycleId: 'day',
+    startAtMs: stopped,
+    endAtMs: limit,
+    reason: 'missed-recording',
+  });
+  const f = await setup(prior, submit);
+  await f.app.beginNextCycle(mainSleep);
+  expect(f.live().segments).toMatchObject([
+    { startAtMs: morning, endAtMs: stopped },
+    { startAtMs: submit, endAtMs: 0 },
+  ]);
+  expect(f.live().unknownIntervals!.map((u) => [u.startAtMs, u.endAtMs])).toEqual([
+    [stopped, limit],
+    [limit, submit],
+  ]);
+});
+
+it('retains confirmation boundaries and resumes at wake after a history-only frozen backup', async () => {
+  const old = atCutoff();
+  const confirmation = { startAtMs: cutoff - 2 * H, endAtMs: cutoff - H, resumeAtMs: cutoff - H };
+  old.reviewBoundary!.confirmations = [confirmation];
+  const first = await setup(old, submit);
+  await first.app.exportRecords('backup');
+  const copy = await setup(idle, submit);
+  await copy.app.restore(first.backup(), 'merge', {});
+  expect(copy.live().status).toBe('idle');
+  await copy.app.beginNextCycle(mainSleep);
+  const [fresh, prior] = (await copy.open()).getSnapshot().data.cycles;
+  expect(prior.reviewBoundary).toEqual({ limitAtMs: cutoff, confirmations: [confirmation] });
+  expect(prior.unknownIntervals).toMatchObject([{ startAtMs: cutoff, endAtMs: bedtime }]);
+  expect(fresh.session!.segments).toMatchObject([{ startAtMs: morning, endAtMs: 0 }]);
+  expect(fresh.reviewBoundary).toEqual({ limitAtMs: morning + 24 * H, confirmations: [] });
+});
+
+it.each([false, true])(
+  'does not infer a moved cutoff across an independent post-limit fact (later edit %s)',
+  async (edit) => {
+    const initial = atCutoff();
+    const end = cutoff + 10000;
+    initial.segments.push({
+      ...segment('confirmed', cutoff, end, 'work', '保留'),
+      seq: 3,
+      origin: 'explicit',
+      confirmation: 'confirmed',
+    });
+    initial.reviewBoundary!.blockedAtMs = end;
+    initial.unknownIntervals![0].startAtMs = end;
+    const f = await setup(initial, submit);
+    if (edit) await f.app.saveActivity(activity(22.25, 22.5));
+    await f.app.beginNextCycle(mainSleep);
+    expect(f.live().unknownIntervals).toMatchObject([{ startAtMs: morning, endAtMs: submit }]);
+    expect(f.live().segments).toMatchObject([{ startAtMs: submit, endAtMs: 0 }]);
+  },
+);
+
 it('does not extend review by filling a portion of an open tail', async () => {
   const limit = wake + 24 * H;
   const f = await setup(

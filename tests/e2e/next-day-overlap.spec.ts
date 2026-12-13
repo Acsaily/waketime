@@ -695,6 +695,100 @@ test.describe('opening the next day when recorded activity overlaps main sleep',
     expect((await readHistory(page)).cycles[0]).toEqual(cycle);
   });
 
+  for (const mode of ['manual', 'derived'] as const) {
+    test(`sleep after cutoff starts from actual wake with one ${mode} save`, async ({
+      page,
+    }, info) => {
+      const oldWake = at('00:00') - 26 * 3600000;
+      const limit = at('00:00') - 2 * 3600000;
+      const sleep = at('00:00') - 3600000;
+      const wake = at('08:00');
+      await page.clock.setFixedTime(at('08:15'));
+      const frozen: LiveState = {
+        cycleId: '2026-11-16',
+        sessionId: 'prior',
+        status: 'ended',
+        lifecycle: 'needs-review',
+        wakeAtMs: oldWake,
+        sleepAtMs: oldWake - 8 * 3600000,
+        targetAtMs: limit - 8 * 3600000,
+        sessionStartedAtMs: oldWake,
+        clockAnomaly: false,
+        notificationsEnabled: true,
+        revision: 17,
+        segments: [
+          segment('prior', 1, oldWake, limit - 3600000, 'work', '完成事项'),
+          {
+            ...segment('late', 2, limit - 3600000, limit),
+            origin: 'inferred',
+            confirmation: 'inferred',
+          },
+        ],
+        reviewBoundary: { limitAtMs: limit, blockedAtMs: limit, confirmations: [] },
+        unknownIntervals: [
+          {
+            id: `2026-11-16:unknown:${limit}`,
+            cycleId: '2026-11-16',
+            startAtMs: limit,
+            endAtMs: null,
+            reason: 'missed-recording',
+          },
+        ],
+      };
+      await bridge(page, frozen);
+      await page.goto('/');
+      await page.getByRole('button', { name: '记录睡眠' }).click();
+      const dialog = page.getByRole('dialog');
+      await dialog.getByLabel('或者手动选起床时间').fill('2026-11-18T08:00');
+      if (mode === 'manual') await dialog.getByLabel(/入睡时间/).fill('2026-11-17T23:00');
+      else {
+        await dialog.getByLabel('小时', { exact: true }).fill('9');
+        await dialog.getByLabel('分钟', { exact: true }).fill('0');
+      }
+      await dialog.getByPlaceholder('如 82').fill('85');
+      await dialog.getByPlaceholder('睡得怎么样').fill('合成睡眠');
+      await dialog.getByRole('button', { name: '保存并开始计时' }).click();
+      await expect(dialog).toHaveCount(0);
+      await page.screenshot({ path: info.outputPath(`wake-${mode}.png`), fullPage: true });
+      await expect(page.getByRole('region', { name: '计时状态' })).toContainText(
+        '本段从 2026-11-18 08:00 起',
+      );
+      const today = page.getByRole('region', { name: '今日累计' });
+      await expect(today).toContainText('清醒 15m · 睡眠 8h');
+      await expect(today).not.toContainText('待确认');
+      const data = await readHistory(page);
+      const [fresh, old] = data.cycles;
+      expect(data.cycles).toHaveLength(2);
+      expect(old.session?.segments).toEqual(frozen.segments);
+      expect(old.unknownIntervals).toEqual([{ ...frozen.unknownIntervals![0], endAtMs: sleep }]);
+      expect(fresh).toMatchObject({
+        sleepAtMs: sleep,
+        wakeAtMs: wake,
+        sleepDurationMs: 9 * 3600000,
+        sleepMetrics: { score: 85, note: '合成睡眠' },
+        unknownIntervals: [],
+        session: { segments: [{ category: 'unclassified', startAtMs: wake, endAtMs: 0 }] },
+      });
+      await page.reload();
+      await expect(today).toContainText('清醒 15m · 睡眠 8h');
+      expect((await readHistory(page)).cycles).toEqual(data.cycles);
+      expect(await readNative(page)).toMatchObject({
+        segments: fresh.session!.segments,
+        unknownIntervals: [],
+        reviewBoundary: { limitAtMs: wake + 86400000 },
+      });
+      await page.getByRole('button', { name: '历史' }).click();
+      await page.getByRole('tab', { name: '每日明细' }).click();
+      await page.getByRole('button', { name: /11月17日，/ }).click();
+      const timeline = page.locator('.day-timeline');
+      await expect(timeline).toContainText('清醒 22h · 待确认 1h');
+      await expect(timeline.getByRole('button', { name: /22:00 – 23:00.*补记活动/ })).toBeEnabled();
+      await expect(timeline.locator('.main-sleep')).toContainText('11/17 23:00 – 11/18 00:00');
+      await timeline.evaluate((node) => node.scrollIntoView({ block: 'center' }));
+      await page.screenshot({ path: info.outputPath(`previous-${mode}.png`) });
+    });
+  }
+
   test('a cutoff after wake does not turn the old projected tail into a new completed lap', async ({
     page,
   }) => {

@@ -13,6 +13,43 @@ export interface NextDayConflict {
   note: string;
 }
 
+/** A partial activity edit can move blockedAtMs but never the safety limit.
+ * Only follow a continuous chain of edits to the original unknown projection. */
+function automaticReviewTail(cycle: Cycle): UnconfirmedInterval | undefined {
+  const boundary = cycle.reviewBoundary;
+  if (
+    cycle.closedAtMs !== null ||
+    cycle.lifecycle !== 'needs-review' ||
+    !boundary ||
+    boundary.blockedDuringNap ||
+    cycle.flags.includes('clock_anomaly')
+  )
+    return;
+  const { limitAtMs, blockedAtMs } = boundary;
+  const gaps = cycle.unknownIntervals ?? [];
+  const tail = gaps.find(
+    (u) =>
+      u.cycleId === cycle.id &&
+      u.reason === 'missed-recording' &&
+      u.endAtMs === null &&
+      u.startAtMs === blockedAtMs,
+  );
+  if (!tail || tail.startAtMs < limitAtMs) return;
+  if (tail.startAtMs === limitAtMs) return tail;
+
+  const pieces = [...(cycle.session?.segments ?? []), ...gaps]
+    .filter((p) => p.startAtMs < tail.startAtMs && (p.endAtMs || Infinity) > limitAtMs)
+    .sort((a, b) => a.startAtMs - b.startAtMs);
+  let cursor = limitAtMs;
+  for (const piece of pieces) {
+    if (piece.startAtMs !== cursor || !piece.endAtMs) return;
+    if ('reason' in piece ? piece.reason !== 'missed-recording' : !piece.backfilled) return;
+    cursor = piece.endAtMs;
+  }
+  const last = pieces.at(-1);
+  if (cursor === tail.startAtMs && last && 'backfilled' in last) return tail;
+}
+
 /** Only roll the current timer over; historical backfill still uses the stricter reconstruction policy. */
 export function cutForNextDay(old: Cycle, nextId: string, sleep: CycleTimes, now: number) {
   const { sleepAtMs: start, wakeAtMs: end } = sleep;
@@ -24,15 +61,8 @@ export function cutForNextDay(old: Cycle, nextId: string, sleep: CycleTimes, now
   const originals = old.session?.segments ?? [];
   const confirmations = old.reviewBoundary?.confirmations ?? [];
   const intersectsSleep = (first: number, last: number) => first < end && last > start;
-  const automaticCutoff = old.unknownIntervals?.find(
-    (u) =>
-      old.lifecycle === 'needs-review' &&
-      !old.reviewBoundary?.blockedDuringNap &&
-      u.endAtMs === null &&
-      u.startAtMs === old.reviewBoundary?.blockedAtMs &&
-      u.startAtMs === old.reviewBoundary.limitAtMs &&
-      u.reason === 'missed-recording',
-  );
+  const oldReview = old.reviewBoundary;
+  const automaticCutoff = automaticReviewTail(old);
   const recordConflict = (s: Segment) =>
     conflicts.push({
       id: s.id,
@@ -44,7 +74,11 @@ export function cutForNextDay(old: Cycle, nextId: string, sleep: CycleTimes, now
     });
 
   const projectedTail =
-    automaticCutoff && start < automaticCutoff.startAtMs ? originals.at(-1) : undefined;
+    automaticCutoff &&
+    automaticCutoff.startAtMs === oldReview?.limitAtMs &&
+    start < automaticCutoff.startAtMs
+      ? originals.at(-1)
+      : undefined;
   for (const original of originals) {
     const s =
       original === projectedTail &&
@@ -102,9 +136,10 @@ export function cutForNextDay(old: Cycle, nextId: string, sleep: CycleTimes, now
   for (const u of old.unknownIntervals ?? []) {
     if (u.startAtMs < start)
       previousUnknown.push({ ...u, endAtMs: Math.min(u.endAtMs ?? start, start) });
-    // The prior cycle's missed-sleep cutoff is not a new-cycle pause. Other
-    // unknown intervals (including a real gap) still own their surviving time.
-    if (u === automaticCutoff && start < u.startAtMs) continue;
+    // The old safety horizon ends with this cycle, even if it came before
+    // bedtime. A closed post-wake fact with no continuing stopwatch, however,
+    // still needs its unobserved time through the user's restart.
+    if (u === automaticCutoff && (!next.length || next.some((s) => !s.endAtMs))) continue;
     // A history-only import projects missing time indefinitely until the user
     // resumes. Recording a new wake supersedes that projection, not bounded
     // gaps, actual pauses, or a timeline with independent post-wake activity.
@@ -125,7 +160,6 @@ export function cutForNextDay(old: Cycle, nextId: string, sleep: CycleTimes, now
       });
   }
 
-  const oldReview = old.reviewBoundary;
   const previousReview = oldReview && {
     limitAtMs: oldReview.limitAtMs,
     confirmations: confirmations.filter((c) => c.endAtMs <= start),

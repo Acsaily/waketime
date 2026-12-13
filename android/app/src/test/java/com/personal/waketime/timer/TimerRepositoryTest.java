@@ -1057,6 +1057,65 @@ public class TimerRepositoryTest {
     }
 
     @Test
+    public void lateMainSleepAfterCutoffReanchorsOneOpenSegmentAtWake() throws Exception {
+        FakeClock clock = new FakeClock(); MemStore store = new MemStore();
+        TimerRepository repo = new TimerRepository(store, clock);
+        long hour = 3_600_000L, oldWake = clock.wall, limit = oldWake + 24 * hour;
+        repo.startCycle("old", oldWake - 8 * hour, oldWake);
+        clock.advance(23 * hour);
+        TimerState lap = repo.lap("完成事项", "notification");
+        assertEquals(limit, lap.limitAtMs);
+        String tailId = lap.openSegment().id;
+        clock.advance(hour - 1);
+        assertEquals(TimerState.STATUS_RUNNING, repo.getState().status);
+        clock.advance(1);
+        TimerState frozen = repo.getState();
+        assertEquals("needs-review", frozen.lifecycle);
+        assertEquals(limit, frozen.blockedAtMs);
+        assertEquals(tailId, frozen.segments.get(1).id);
+        assertEquals(limit, frozen.segments.get(1).endAtMs);
+        assertEquals("完成事项", frozen.segments.get(0).note);
+        assertEquals(1, frozen.unknownIntervals.length());
+        assertEquals(limit, frozen.unknownIntervals.getJSONObject(0).getLong("startAtMs"));
+        assertTrue(frozen.unknownIntervals.getJSONObject(0).isNull("endAtMs"));
+        assertEquals("missed-recording", frozen.unknownIntervals.getJSONObject(0).getString("reason"));
+        long elapsed = 15 * 60_000L;
+        clock.advance(10 * hour + elapsed);
+        expectFailure(() -> repo.lap("late", "notification"));
+        assertEquals(10 * hour + elapsed, TimerMath.unknownMs(repo.getState(), clock.wall));
+        TimerState next = new TimerState();
+        next.cycleId = "fresh";
+        next.sleepAtMs = limit + hour;
+        next.wakeAtMs = limit + 10 * hour;
+        next.targetAtMs = TimerMath.targetAt(next.sleepAtMs);
+        next.limitAtMs = next.wakeAtMs + TimerMath.DAY_MS;
+        next.sessionStartedAtMs = next.wakeAtMs;
+        next.sessionId = "new";
+        next.status = TimerState.STATUS_RUNNING;
+        TimerState.Segment tail = new TimerState.Segment();
+        tail.id = "new-tail";
+        tail.startAtMs = next.wakeAtMs;
+        tail.origin = tail.confirmation = "inferred";
+        next.segments.add(tail);
+        expectFailure(() -> repo.replaceStateIfUnchanged(lap.revision, next.toJson(), "stale"));
+        repo.replaceStateIfUnchanged(frozen.revision, next.toJson(), "morning");
+        expectFailure(() -> repo.lap("during", "notification"));
+        repo.finishMaintenance("morning");
+        TimerRepository reopened = new TimerRepository(store, clock);
+        TimerState saved = reopened.getState();
+        assertEquals(1, saved.segments.size());
+        assertEquals(next.wakeAtMs, saved.openSegment().startAtMs);
+        assertEquals(clock.mono - elapsed, saved.openSegment().startMonoMs);
+        assertEquals(9 * hour, TimerMath.totalSleepMs(saved, clock.wall));
+        assertEquals(elapsed, TimerMath.awakeMs(saved, clock.wall));
+        assertEquals(0L, TimerMath.unknownMs(saved, clock.wall));
+        assertEquals(saved.revision, reopened.replaceStateIfUnchanged(frozen.revision, next.toJson(), "morning").revision);
+        assertEquals(next.limitAtMs, reopened.lap("morning", "notification").limitAtMs);
+        clock.advance(TimerMath.DAY_MS - elapsed);
+        assertEquals(next.limitAtMs, reopened.getState().blockedAtMs);
+    }
+
+    @Test
     public void rolloverCandidateFromFrozenCycleKeepsMorningLapAndReanchorsTimer() {
         FakeClock clock = new FakeClock(); MemStore store = new MemStore();
         TimerRepository repo = new TimerRepository(store, clock);

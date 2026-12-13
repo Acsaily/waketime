@@ -199,7 +199,7 @@ export function cardProof(xml, screen, marker, state, now) {
     requireProof(
       id(label) === 'android:id/app_name_text' &&
         id(heading) === 'android:id/title' &&
-        /^已清醒 \d\d:\d\d:\d\d · WT20-[a-f0-9]{24}$/.test(text(heading)) &&
+        /^已清醒 \d\d:\d\d:\d\d · WT(?:20|21)-[a-f0-9]{24}$/.test(text(heading)) &&
         text(heading).endsWith(marker),
       'preview title',
     );

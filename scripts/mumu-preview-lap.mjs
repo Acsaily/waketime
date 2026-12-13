@@ -74,8 +74,15 @@ function verifyRecords(before, after, events) {
   );
 }
 
+function previewVersion(snapshot) {
+  const { packageName, versionCode } = snapshot.packageInfo;
+  check(packageName === previewPackage && [20, 21].includes(versionCode), 'unsupported preview');
+  return versionCode;
+}
+
 export function prepareLap(device, { evidenceDir, baseline, clock, sleep }) {
   const expected = loadSnapshotFile(baseline);
+  const version = previewVersion(expected);
   const file = (name) => path.join(evidenceDir, name);
   const record = (name, value) =>
     writeFileSync(file(name), JSON.stringify(value, null, 2), { flag: 'wx' });
@@ -84,8 +91,7 @@ export function prepareLap(device, { evidenceDir, baseline, clock, sleep }) {
     id.androidSdk === '35' &&
       id.serial === expected.identity.serial &&
       id.instance === expected.identity.instance &&
-      expected.identity.packageName === previewPackage &&
-      expected.packageInfo.versionCode === 20,
+      expected.identity.packageName === previewPackage,
     'baseline identity',
   );
   device.assertForeground();
@@ -123,7 +129,7 @@ export function prepareLap(device, { evidenceDir, baseline, clock, sleep }) {
       status.status === 0 &&
         pkg.debuggable &&
         pkg.packageName === previewPackage &&
-        pkg.versionCode === 20 &&
+        pkg.versionCode === version &&
         uid.length === 1,
       'preview installation',
     );
@@ -135,9 +141,9 @@ export function prepareLap(device, { evidenceDir, baseline, clock, sleep }) {
   check(!origin.open, 'must begin in preview');
   const marker = () => {
     const value = device.readFile('cache/exports/preview-notification-proof.txt');
-    const parts = /^(\d+) (WT20-[a-f0-9]{24})$/.exec(value.text ?? '');
+    const parts = /^(\d+) (WT(20|21)-[a-f0-9]{24})$/.exec(value.text ?? '');
     check(
-      value.exists && parts && parts[1] === origin.appPid,
+      value.exists && parts && parts[1] === origin.appPid && parts[3] === String(version),
       'no proof for current preview process',
     );
     return parts[2];
@@ -159,7 +165,7 @@ export function prepareLap(device, { evidenceDir, baseline, clock, sleep }) {
     readSnapshot(device, { evidenceDir, label, allowRawData: 'synthetic', clock }).snapshot;
   verifyState();
   // Reserve before expansion. A new handle, lost ACK or crashed client may not reuse this run.
-  record('reserved.json', { version: 20, revision: state.revision });
+  record('reserved.json', { version, revision: state.revision });
   const before = snapshot('before');
   check(
     equal(before.native.state, state) && equal(before.app.data, expected.app.data),
@@ -265,7 +271,10 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       typeof o.baseline === 'string',
     'explicit preview flags, synthetic baseline and --execute required',
   );
-  const evidenceDir = resolveEvidenceDir({ dir: 'test-results/mumu-e2e/preview20-automatic-lap' });
+  const version = previewVersion(loadSnapshotFile(o.baseline));
+  const evidenceDir = resolveEvidenceDir({
+    dir: `test-results/mumu-e2e/preview${version}-automatic-lap`,
+  });
   const device = createMumuDevice({
     adbPath: o.adb,
     serial: o.serial,

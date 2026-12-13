@@ -105,7 +105,7 @@ function fixture(t, overrides = {}) {
     JSON.stringify({
       schema: 'mumu-e2e-snapshot/v1',
       identity: { instance: 2, serial, packageName: pkg },
-      packageInfo: { packageName: pkg, versionCode: 20 },
+      packageInfo: { packageName: pkg, versionCode: overrides.baselineVersion ?? 20 },
       app: { data: app },
       native: { state },
     }),
@@ -139,7 +139,9 @@ function fixture(t, overrides = {}) {
     if (cmd === 'shell dumpsys window')
       return ok(open ? (overrides.focus?.(wm(true), dumps, taps.length) ?? wm(true)) : wm(false));
     if (cmd === `shell dumpsys package ${pkg}`)
-      return ok(`Package [${pkg}] versionCode=20 flags=[ DEBUGGABLE ]\n    appId=10058`);
+      return ok(
+        `Package [${pkg}] versionCode=${overrides.installedVersion ?? 20} flags=[ DEBUGGABLE ]\n    appId=10058`,
+      );
     if (cmd === 'logcat -d -t 500') {
       armed = true;
       const prefix = '12-13 12:00:00.000  123  123 I ';
@@ -259,7 +261,23 @@ test('missing event fails verification without retrying a possible success', asy
   assert.equal(taps.length, 1);
 });
 
+const preview21 = {
+  baselineVersion: 21,
+  installedVersion: 21,
+  proof: `2200 ${token.replace('WT20-', 'WT21-')}`,
+  xml: (x) => x.replace('WT20-', 'WT21-'),
+};
+test('accepts version 21 only with matching baseline, private process marker and row', async (t) => {
+  const { create, taps, request } = fixture(t, preview21);
+  const result = await create().previewNotificationLap(request);
+  assert.equal(result.recordsVerified, true);
+  assert.equal(taps.length, 1);
+});
+
 for (const [name, options] of Object.entries({
+  'old proof on new preview': { baselineVersion: 21, installedVersion: 21 },
+  'old baseline for new preview': { ...preview21, baselineVersion: 20 },
+  'old notification for new preview': { ...preview21, xml: (x) => x },
   'null focus with app underneath': {
     focus: (w) => w.replace(/mCurrentFocus=.*/, 'mCurrentFocus=null'),
   },

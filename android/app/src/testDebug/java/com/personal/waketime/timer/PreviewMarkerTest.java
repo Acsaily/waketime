@@ -25,8 +25,8 @@ public class PreviewMarkerTest {
         assertEquals("initial", PreviewMarker.title(other, "initial"));
         assertFalse(proof.exists());
         String first = PreviewMarker.title(preview, "first");
-        assertTrue(first.matches("first · WT20-[a-f0-9]{24}"));
-        String token = first.substring(first.indexOf("WT20-"));
+        assertTrue(first.matches("first · WT21-[a-f0-9]{24}"));
+        String token = first.substring(first.indexOf("WT21-"));
         assertEquals(android.os.Process.myPid() + " " + token, new String(Files.readAllBytes(proof.toPath()), java.nio.charset.StandardCharsets.US_ASCII));
         assertEquals("next · " + token, PreviewMarker.title(preview, "next"));
         assertEquals("next", PreviewMarker.title(other, "next"));

@@ -2,6 +2,7 @@ package com.personal.waketime.timer;
 
 import android.content.Context;
 import android.os.Process;
+import com.personal.waketime.BuildConfig;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -16,7 +17,7 @@ final class PreviewMarker {
         if (!"com.personal.waketime.offline.cyclepreview".equals(context.getPackageName())) return title;
         if (marker == null) {
             marker = ""; // A cache failure disables this proof, not the timer. No retries per tick.
-            String token = "WT20-" + UUID.randomUUID().toString().replace("-", "").substring(0, 24);
+            String token = "WT" + BuildConfig.VERSION_CODE + "-" + UUID.randomUUID().toString().replace("-", "").substring(0, 24);
             try {
                 File dir = new File(context.getCacheDir(), "exports");
                 if (!dir.isDirectory() && !dir.mkdirs()) return title;

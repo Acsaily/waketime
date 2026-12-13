@@ -33,10 +33,10 @@ export function arm(device, emit) {
   if (
     result.status !== 0 ||
     pkg.packageName !== preview ||
-    ![18, 19, 20].includes(pkg.versionCode) ||
+    ![18, 19, 20, 21].includes(pkg.versionCode) ||
     !pkg.debuggable
   ) {
-    throw new Error('expected debug cycle preview 18, 19 or 20');
+    throw new Error('expected debug cycle preview 18, 19, 20 or 21');
   }
   let previous = readWindow(device);
   emit('ARMED');
