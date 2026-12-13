@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Segment } from '../../modules/time-tracking/index';
 import type { CategoryId } from '../../modules/classification/index';
-import { categoryOf } from '../../modules/time-tracking/index';
+import { categoryOf, matchesSnapshot, snapshotOf } from '../../modules/time-tracking/index';
 import { formatClock, formatHuman } from '../../modules/time-tracking/index';
 import { Sheet } from './Sheet';
 import { SegmentSplitter } from './SegmentSplitter';
@@ -52,7 +52,7 @@ export function SegmentEditor({
 }) {
   const [note, setNote] = useState(segment.note ?? '');
   const [category, setCategory] = useState<CategoryId>(categoryOf(segment));
-  const [direction, setDirection] = useState<'previous' | 'next' | null>(null);
+  const [mergeTarget, setMergeTarget] = useState<Segment | null>(null);
   const [splitting, setSplitting] = useState(false);
   const [mergeCategory, setMergeCategory] = useState<CategoryId | null>(null);
   const [busy, setBusy] = useState(false);
@@ -68,7 +68,8 @@ export function SegmentEditor({
 
   // 引用最新时间轴，不用打开弹层时的快照决定可否合并。
   const index = segments.findIndex((s) => s.id === segment.id);
-  const current = segments[index];
+  const latest = segments[index];
+  const current = latest && matchesSnapshot(latest, snapshotOf(segment)) ? latest : undefined;
   const previous = index > 0 ? segments[index - 1] : undefined;
   const next = index >= 0 ? segments[index + 1] : undefined;
   const open = current?.endAtMs === 0;
@@ -78,10 +79,14 @@ export function SegmentEditor({
   const canPrevious = isContinuous(previous, current);
   const canNext = isContinuous(current, next);
   const pair: MergePair | null =
-    direction === 'previous' && canPrevious
-      ? { first: previous!, second: current }
-      : direction === 'next' && canNext
-        ? { first: current, second: next! }
+    current &&
+    mergeTarget &&
+    previous &&
+    canPrevious &&
+    matchesSnapshot(previous, snapshotOf(mergeTarget))
+      ? { first: previous, second: current }
+      : current && mergeTarget && next && canNext && matchesSnapshot(next, snapshotOf(mergeTarget))
+        ? { first: current, second: next }
         : null;
   const mergeSleepOnly = pair?.second.endAtMs === 0 && categoryOf(pair.second) === 'sleep';
   const mergeSelectable = mergeSleepOnly
@@ -110,7 +115,7 @@ export function SegmentEditor({
   };
 
   const chooseMerge = (value: 'previous' | 'next') => {
-    setDirection(value);
+    setMergeTarget((value === 'previous' ? previous : next) ?? null);
     setMergeCategory(null); // 即使原类别相同，也必须由用户明确选择。
     setError(null);
   };
@@ -118,24 +123,23 @@ export function SegmentEditor({
   return (
     <Sheet open title={title} busy={busy} onClose={onClose}>
       <p className="hint mono">
-        {formatClock(segment.startAtMs)} –{' '}
-        {current?.endAtMs ? formatClock(current.endAtMs) : '现在'}
+        {formatClock(segment.startAtMs)} – {latest?.endAtMs ? formatClock(latest.endAtMs) : '现在'}
         {' · '}
-        {formatHuman(Math.max(0, (current?.endAtMs || now) - segment.startAtMs))}
+        {formatHuman(Math.max(0, (latest?.endAtMs || now) - segment.startAtMs))}
       </p>
       {onCorrect && !splitting && (
         <button className="btn block" disabled={busy || dirty || !current} onClick={onCorrect}>
           更正时间或撤销补记
         </button>
       )}
-      {!current ? (
+      {!current && !splitting && !busy ? (
         <p className="error" role="alert">
-          这一段已被其他操作更改或合并，请关闭后重新选择。
+          这一段已变化。{note && '可先复制备注，'}请关闭后重新选择。
         </p>
       ) : null}
-      {splitting && current ? (
+      {splitting ? (
         <SegmentSplitter
-          segment={current}
+          segment={segment}
           segments={segments}
           now={now}
           categories={categories}
@@ -146,7 +150,7 @@ export function SegmentEditor({
         />
       ) : (
         <>
-          <fieldset className="editor-fields" disabled={busy || !current}>
+          <fieldset className="editor-fields" disabled={busy}>
             <legend>这段时间的类别</legend>
             <CategoryPicker
               categories={napping ? categories.filter((c) => c.id === 'sleep') : categories}
@@ -168,6 +172,7 @@ export function SegmentEditor({
               <textarea
                 className="note-input"
                 value={note}
+                readOnly={!current}
                 rows={3}
                 placeholder="这段时间在做什么？"
                 onChange={(e) => setNote(e.target.value)}
@@ -178,6 +183,7 @@ export function SegmentEditor({
                 <button
                   type="button"
                   key={text}
+                  disabled={!current}
                   className="chip"
                   onClick={() => setNote((prev) => (prev ? `${prev} ${text}` : text))}
                 >
@@ -211,7 +217,7 @@ export function SegmentEditor({
               disabled={busy || dirty || !current || napping}
               onClick={() => {
                 setSplitting(true);
-                setDirection(null);
+                setMergeTarget(null);
                 setError(null);
               }}
             >
@@ -241,6 +247,11 @@ export function SegmentEditor({
               </button>
             </div>
             {!canPrevious && !canNext ? <p className="tiny">没有可合并的相邻连续段。</p> : null}
+            {mergeTarget && current && !pair && !busy && (
+              <p className="error" role="alert">
+                相邻段已变化，请重新选择合并对象。
+              </p>
+            )}
             {pair && !dirty ? (
               <div className="merge-preview">
                 <p className="hint mono">
@@ -268,7 +279,7 @@ export function SegmentEditor({
                 <p className="tiny">合并后保留的备注</p>
                 <p className="retained-notes">{retainedNotes || '两段都没有备注'}</p>
                 <MergeSlide
-                  label={`向右滑动，合并${direction === 'previous' ? '前一段' : '后一段'}`}
+                  label={`向右滑动，合并${pair.first.id === segment.id ? '后一段' : '前一段'}`}
                   disabled={
                     busy || mergeCategory === null || !mergeCategories.includes(mergeCategory)
                   }

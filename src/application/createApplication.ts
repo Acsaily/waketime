@@ -911,12 +911,18 @@ export function createApplication({
     cycleId: string | null,
     historical: (segments: Segment[]) => Segment[],
     native: () => Promise<LiveState>,
+    expectedRevision?: number,
   ) =>
     queueEdit(async () => {
       requireReadyAndWritable();
       const { current, latest } = await latestData();
       writeData(latest);
       if (current?.maintenanceOperationId) throw Error('保存尚未完成，请重新打开 App');
+      if (
+        expectedRevision !== undefined &&
+        (current?.cycleId !== cycleId || current?.revision !== expectedRevision)
+      )
+        throw Error('计时记录已变化，请重新打开这条记录');
       if (cycleId === null) {
         const activities = historical(latest.activities ?? []);
         if (activities.some((s) => s.category === 'sleep'))
@@ -974,7 +980,12 @@ export function createApplication({
     });
   const checkCategory = (category: string, original?: string) =>
     requireSelectableCategory(category, original, snapshot.data.settings.categories);
-  const updateSegment = (cycleId: string | null, segmentId: string, patch: SegmentPatch) =>
+  const updateSegment = (
+    cycleId: string | null,
+    segmentId: string,
+    patch: SegmentPatch,
+    expectedRevision?: number,
+  ) =>
     editCycleSegments(
       cycleId,
       (segments) => {
@@ -987,14 +998,20 @@ export function createApplication({
           patch.category,
           categoryOf(state.segments.find((s) => s.id === segmentId) ?? {}),
         );
-        return timer.setSegmentDetails({ segmentId, ...patch });
+        return timer.setSegmentDetails({
+          segmentId,
+          ...patch,
+          ...(expectedRevision === undefined ? {} : { expectedRevision }),
+        });
       },
+      expectedRevision,
     );
   const mergeSegments = (
     cycleId: string | null,
     firstId: string,
     secondId: string,
     category: SegmentCategory,
+    expectedRevision?: number,
   ) =>
     editCycleSegments(
       cycleId,
@@ -1004,8 +1021,14 @@ export function createApplication({
       },
       () => {
         checkCategory(category);
-        return timer.mergeSegments({ firstId, secondId, category });
+        return timer.mergeSegments({
+          firstId,
+          secondId,
+          category,
+          ...(expectedRevision === undefined ? {} : { expectedRevision }),
+        });
       },
+      expectedRevision,
     );
   const splitSegment = (cycleId: string | null, segmentId: string, input: SplitInput) => {
     const validateParts = () =>

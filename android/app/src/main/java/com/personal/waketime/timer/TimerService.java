@@ -20,6 +20,8 @@ import androidx.core.content.ContextCompat;
 
 import com.personal.waketime.BuildConfig;
 
+import java.util.concurrent.CopyOnWriteArraySet;
+
 /** 前台计时通知：亮屏每秒刷新，灭屏停更。通知动作只交给原生仓库一次。 */
 public class TimerService extends Service {
     public static final String ACTION_START = "com.personal.waketime.action.START";
@@ -49,6 +51,23 @@ public class TimerService extends Service {
     void trace(Action action, Result result, long revision) {
         if (BuildConfig.DEBUG && BuildConfig.APPLICATION_ID.equals("com.personal.waketime.offline.cyclepreview")) {
             android.util.Log.i("WakePreviewAction", action + " " + result + " rev=" + revision);
+        }
+    }
+
+    // Same process as the Capacitor windows. Signals carry no state and are not replayed:
+    // a newly attached window always reads the authoritative repository on initialization.
+    private static final CopyOnWriteArraySet<Runnable> windows = new CopyOnWriteArraySet<>();
+
+    public static void addNotificationListener(Runnable listener) { windows.add(listener); }
+    public static void removeNotificationListener(Runnable listener) { windows.remove(listener); }
+
+    private static void signalCommit() {
+        for (Runnable window : windows) {
+            try {
+                window.run();
+            } catch (RuntimeException detached) {
+                // A closing WebView cannot undo this commit or block another window.
+            }
         }
     }
 
@@ -140,22 +159,26 @@ public class TimerService extends Service {
 
         if (action != Action.REFRESH) {
             trace(action, Result.READY, state.revision);
+            TimerState after = null;
             try {
-                TimerState after;
                 switch (action) {
                     case LAP: after = repo.lap(readReply(intent), "notification"); break;
                     case END_NAP: after = repo.endNap(); break;
                     case END: after = repo.endSession(); break;
                     default: throw new AssertionError(action);
                 }
-                trace(action, after.revision == state.revision ? Result.UNCHANGED : Result.COMMITTED, after.revision);
-                if (action == Action.END) return stopTimerService();
             } catch (TimerRepository.UncertainWriteException failure) {
                 // The disk may already contain this action. Do not read, retry or restart the ticker.
                 return storageFailure(action, failure, state.revision);
             } catch (RuntimeException rejected) {
                 trace(action, Result.REJECTED, state.revision);
                 showMessage("操作未完成，请打开应用核对当前计时状态");
+            }
+            if (after != null) {
+                boolean changed = after.revision != state.revision;
+                trace(action, changed ? Result.COMMITTED : Result.UNCHANGED, after.revision);
+                if (changed) signalCommit();
+                if (action == Action.END) return stopTimerService();
             }
         }
         if (!pushNotification(action)) return START_NOT_STICKY;

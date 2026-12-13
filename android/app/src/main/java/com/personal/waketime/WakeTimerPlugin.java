@@ -26,6 +26,22 @@ import com.personal.waketime.timer.TimerState;
 @CapacitorPlugin(name = "WakeTimer")
 public class WakeTimerPlugin extends Plugin {
 
+    private final Runnable notificationListener = this::emitNotificationChange;
+
+    @Override public void load() {
+        super.load();
+        TimerService.addNotificationListener(notificationListener);
+    }
+
+    @Override protected void handleOnDestroy() {
+        TimerService.removeNotificationListener(notificationListener);
+        super.handleOnDestroy();
+    }
+
+    protected void emitNotificationChange() {
+        getBridge().triggerWindowJSEvent("wakeTimerNotificationChanged");
+    }
+
     private TimerRepository repo() {
         return TimerEnv.repo(getContext());
     }
@@ -135,14 +151,14 @@ public class WakeTimerPlugin extends Plugin {
     public void setSegmentDetails(PluginCall call) {
         resolveState(call, () -> repo().setSegmentDetails(
                 requiredString(call, "segmentId", false), requiredString(call, "note", true),
-                requiredString(call, "category", false)));
+                requiredString(call, "category", false), integerField(call, "expectedRevision")));
     }
 
     @PluginMethod
     public void mergeSegments(PluginCall call) {
         resolveState(call, () -> repo().mergeSegments(
                 requiredString(call, "firstId", false), requiredString(call, "secondId", false),
-                requiredString(call, "category", false)));
+                requiredString(call, "category", false), integerField(call, "expectedRevision")));
     }
 
     @PluginMethod

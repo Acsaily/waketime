@@ -4,7 +4,7 @@ import { watch } from './mumu-notification-watch.mjs';
 
 const pkg = 'com.personal.waketime.offline.cyclepreview';
 const prefix = '12-13 14:23:53.577  1012  1012 I WakePreviewAction: ';
-function capture(windows, packageName = pkg) {
+function capture(windows, packageName = pkg, version = 18) {
   const events = [];
   let now = 0;
   const device = {
@@ -12,7 +12,7 @@ function capture(windows, packageName = pkg) {
     assertForeground: () => pkg,
     dumpsysPackage: () => ({
       status: 0,
-      stdout: `Package [${packageName}] versionCode=18 flags=[ DEBUGGABLE ]`,
+      stdout: `Package [${packageName}] versionCode=${version} flags=[ DEBUGGABLE ]`,
     }),
     logcat: () => ({ status: 0, stdout: windows.shift().join('\n') }),
   };
@@ -45,6 +45,15 @@ test('discards baseline, deduplicates overlap and emits only finite action resul
     'LAP COMMITTED rev=8',
     'DONE',
   ]);
+});
+
+test('supports the original preview 18 and 19 only', () => {
+  for (const version of [18, 19]) {
+    assert.deepEqual(capture([[prefix + 'baseline']], pkg, version), ['ARMED', 'DONE']);
+  }
+  for (const version of [17, 20]) {
+    assert.throws(() => capture([[prefix + 'baseline']], pkg, version), /preview/);
+  }
 });
 
 test('marks loss of overlap, even when no matching event remains', () => {

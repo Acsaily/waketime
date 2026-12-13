@@ -5,6 +5,8 @@ import android.content.Intent;
 import android.content.ContextWrapper;
 import android.content.SharedPreferences;
 
+import com.personal.waketime.WakeTimerPlugin;
+
 import org.junit.Before;
 import org.junit.Test;
 
@@ -199,6 +201,82 @@ public class TimerServiceTest {
         assertEquals(2, disk.writes);
         assertFalse(message.contains("private detail"));
         assertEquals(List.of("LAP RECEIVED -1", "LAP READY 1", "LAP COMMITTED 2", "LAP NOTIFY_FAILED 2"), events);
+    }
+
+    private final class Window extends WakeTimerPlugin implements AutoCloseable {
+        final List<Long> revisions = new ArrayList<>();
+        boolean broken;
+        @Override protected void emitNotificationChange() {
+            if (broken) throw new IllegalStateException("detached webview");
+            revisions.add(new TimerRepository(disk, clock).getState().revision);
+        }
+        public void close() { handleOnDestroy(); }
+    }
+
+    @Test public void openWindowSeesEachCommittedLapOnceAndNoRefreshOrRejectedAction() {
+        try (Window window = new Window()) {
+            window.load();
+            send(TimerService.ACTION_START);
+            service.tick();
+            send(TimerService.ACTION_END_NAP);
+            send(TimerService.ACTION_LAP);
+            send(TimerService.ACTION_LAP); // same instant: no change
+            clock.elapsed += 4L;
+            send(TimerService.ACTION_LAP);
+            assertEquals(List.of(2L, 3L), window.revisions);
+            assertEquals(3, repo.getState().segments.size());
+            assertEquals("notification", repo.getState().segments.get(1).source);
+            clock.elapsed += 1000L;
+            disk.uncertain = true;
+            send(TimerService.ACTION_LAP);
+            assertEquals(List.of(2L, 3L), window.revisions);
+        }
+    }
+
+    @Test public void endingNapAndTimerReachOnlyTheAttachedWindow() {
+        repo.startNap();
+        clock.elapsed += 60000L;
+        Window old = new Window();
+        old.load();
+        try (Window window = new Window()) {
+            window.load();
+            old.close();
+            send(TimerService.ACTION_END_NAP);
+            clock.elapsed += 1000L;
+            send(TimerService.ACTION_END);
+            assertEquals(List.of(3L, 4L), window.revisions);
+            assertTrue(old.revisions.isEmpty());
+        } finally { old.close(); }
+    }
+
+    @Test public void bridgeAndNotificationFailuresCannotTurnACommitIntoARejection() {
+        try (Window broken = new Window(); Window live = new Window()) {
+            broken.broken = true;
+            broken.load();
+            live.load();
+            failPublish = true;
+            assertEquals(Service.START_NOT_STICKY, send(TimerService.ACTION_LAP));
+            assertEquals(List.of(2L), live.revisions);
+            assertTrue(events.contains("LAP COMMITTED 2"));
+            assertFalse(events.contains("LAP REJECTED 1"));
+            assertEquals(2, disk.writes);
+        }
+    }
+
+    @Test public void notificationBetweenEditorReadAndWriteInvalidatesBothCommands() {
+        send(TimerService.ACTION_LAP);
+        TimerState preview = repo.getState();
+        String first = preview.segments.get(0).id, second = preview.openSegment().id;
+        clock.elapsed += 4000L;
+        send(TimerService.ACTION_LAP);
+        String committed = disk.value;
+        assertThrows(IllegalStateException.class, () -> repo.setSegmentDetails(second, "old", "work", preview.revision));
+        assertThrows(IllegalStateException.class, () -> repo.mergeSegments(first, second, "work", preview.revision));
+        assertEquals(committed, disk.value);
+        assertEquals(3, disk.writes);
+        TimerState edited = repo.setSegmentDetails(second, "current", "work", repo.getState().revision);
+        assertEquals("current", edited.segments.get(1).note);
+        assertEquals("notification", edited.segments.get(1).source);
     }
 
     @Test public void maintenanceRejectsNotificationWrites() {

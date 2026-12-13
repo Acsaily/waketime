@@ -155,7 +155,17 @@ async function bridge(page: Page, initial: LiveState) {
             rtype: name === 'addListener' ? 'callback' : 'promise',
           })),
         })),
-        nativeCallback: () => 'fixture-listener',
+        nativeCallback: (
+          plugin: string,
+          method: string,
+          args: { eventName: string },
+          receive: (event: { isActive: boolean }) => void,
+        ) => {
+          if (plugin === 'App' && method === 'addListener' && args.eventName === 'appStateChange') {
+            window.addEventListener('fixture:resume', () => receive({ isActive: true }));
+          }
+          return 'fixture-listener';
+        },
         nativePromise: async (plugin: string, method: string, args: Record<string, unknown>) => {
           if (plugin === 'WakeTimer') {
             const state = get();
@@ -273,6 +283,143 @@ async function bridge(page: Page, initial: LiveState) {
     });
   }, initial);
 }
+
+test.describe('notification sync without leaving Today', () => {
+  test.use({
+    viewport: { width: 360, height: 800 },
+    timezoneId: 'Asia/Shanghai',
+    reducedMotion: 'reduce',
+  });
+
+  async function openToday(page: Page, napping = false) {
+    await page.clock.setFixedTime(at('12:00'));
+    await bridge(page, {
+      cycleId: '2026-11-18',
+      sessionId: 'synthetic',
+      revision: 21,
+      sleepAtMs: at('01:00'),
+      wakeAtMs: at('09:00'),
+      targetAtMs: at('01:00') + 86400000,
+      sessionStartedAtMs: at('09:00'),
+      status: 'running',
+      lifecycle: 'active',
+      notificationsEnabled: true,
+      clockAnomaly: false,
+      segments: [segment('first', 1, at('09:00'), 0, napping ? 'sleep' : 'unclassified')],
+    });
+    await page.goto('/');
+    await expect(page.getByText(/已完成 0 段/)).toBeVisible();
+  }
+
+  // Only the native boundary is substituted. No appStateChange, navigation or UI mutation.
+  async function commit(page: Page, action: 'lap' | 'end' | 'endNap', atMs: number, signal = true) {
+    await page.evaluate(
+      ({ action, atMs, signal }) => {
+        const state: LiveState = JSON.parse(localStorage.getItem('native:timer')!);
+        const tail = state.segments.at(-1)!;
+        tail.endAtMs = atMs;
+        if (action === 'lap') {
+          tail.source = 'notification';
+          tail.origin = 'explicit';
+          tail.confirmation = 'confirmed';
+        }
+        if (action === 'end') state.status = 'ended';
+        else
+          state.segments.push({
+            id: `segment-${state.revision}`,
+            seq: tail.seq + 1,
+            startAtMs: atMs,
+            endAtMs: 0,
+            note: '',
+            category: 'unclassified',
+            source: 'app',
+            origin: 'inferred',
+            confirmation: 'inferred',
+          });
+        state.revision!++;
+        localStorage.setItem('native:timer', JSON.stringify(state));
+        if (signal) window.dispatchEvent(new Event('wakeTimerNotificationChanged'));
+      },
+      { action, atMs, signal },
+    );
+  }
+
+  async function expectMirror(page: Page, count: number) {
+    await expect(page.getByText(new RegExp(`已完成 ${count} 段`))).toBeVisible({ timeout: 2000 });
+    const state = await readNative(page);
+    await expect
+      .poll(async () => (await readHistory(page)).cycles[0].session?.segments)
+      .toEqual(state.segments);
+    expect(state.segments.filter((s) => !s.endAtMs)).toHaveLength(
+      state.status === 'running' ? 1 : 0,
+    );
+  }
+
+  test('lap updates status, count and history, then two close commits survive', async ({
+    page,
+  }, info) => {
+    await openToday(page);
+    await commit(page, 'lap', at('11:59'));
+    await expectMirror(page, 1);
+    await expect(page.getByText(/本段从 .*11:59 起/)).toBeVisible();
+    await expect(page.getByText(/通知栏有 1 段/)).toBeVisible();
+    expect((await readHistory(page)).cycles[0].session?.segments[0].source).toBe('notification');
+    await page.screenshot({ path: info.outputPath('one-lap.png'), fullPage: true });
+    await commit(page, 'lap', at('11:59') + 4000);
+    await commit(page, 'lap', at('11:59') + 8000);
+    await expectMirror(page, 3);
+    await expect(page.getByText(/通知栏有 3 段/)).toBeVisible();
+  });
+
+  test('stale editor cannot overwrite a lap and preserves the draft', async ({ page }, info) => {
+    await openToday(page);
+    await page.getByRole('button', { name: /编辑第 1 段/ }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByRole('textbox').fill('保留草稿');
+    await commit(page, 'lap', at('11:59'));
+    await expectMirror(page, 1);
+    await expect(dialog.getByRole('button', { name: '保存分类与备注' })).toBeDisabled();
+    await expect(dialog.getByRole('textbox')).toHaveValue('保留草稿');
+    await expect(dialog.getByRole('alert')).toContainText('重新');
+    await page.screenshot({ path: info.outputPath('stale-editor.png') });
+  });
+
+  test('resuming and cold start catch up even when a window missed the signal', async ({
+    page,
+  }) => {
+    await openToday(page);
+    await commit(page, 'lap', at('11:57'), false);
+    await page.evaluate(() => window.dispatchEvent(new Event('fixture:resume')));
+    await expectMirror(page, 1);
+    await commit(page, 'lap', at('11:58'), false);
+    await page.reload();
+    await expectMirror(page, 2);
+  });
+
+  test('a lap invalidates an open merge preview when its neighbor changes', async ({ page }) => {
+    await openToday(page);
+    await commit(page, 'lap', at('11:57'));
+    await expectMirror(page, 1);
+    await page.getByRole('button', { name: /编辑第 1 段/ }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByRole('button', { name: '合并后一段' }).click();
+    await expect(dialog.getByRole('button', { name: '直接确认合并' })).toBeVisible();
+    await commit(page, 'lap', at('11:58'));
+    await expectMirror(page, 2);
+    await expect(dialog.getByRole('button', { name: '直接确认合并' })).toHaveCount(0);
+    await expect(dialog.getByRole('alert')).toContainText('相邻段已变化');
+  });
+
+  test('end nap and end timer both update Today and its durable mirror', async ({ page }) => {
+    await openToday(page, true);
+    await commit(page, 'endNap', at('11:55'));
+    await expectMirror(page, 1);
+    await expect(page.getByRole('button', { name: '开始补觉' })).toBeVisible();
+    await commit(page, 'end', at('11:59'));
+    await expectMirror(page, 2);
+    await expect(page.getByRole('button', { name: '继续计时' })).toBeVisible();
+  });
+});
 
 test.describe('opening the next day when recorded activity overlaps main sleep', () => {
   test.use({

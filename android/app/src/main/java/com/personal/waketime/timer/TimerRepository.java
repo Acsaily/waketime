@@ -349,8 +349,12 @@ public class TimerRepository {
     }
 
     public synchronized TimerState setSegmentDetails(String segmentId, String note, String category) {
+        return setSegmentDetails(segmentId, note, category, null);
+    }
+
+    public synchronized TimerState setSegmentDetails(String segmentId, String note, String category, Long expectedRevision) {
         requireCategory(category);
-        TimerState s = copy();
+        TimerState s = editCopy(expectedRevision);
         TimerState.Segment segment = find(s, segmentId);
         requireOpenCategoryUnchanged(segment, category);
         segment.note = note == null ? "" : note;
@@ -363,8 +367,12 @@ public class TimerRepository {
 
     /** 只合并有序、相邻、连续的两段；第二段可开放，结果保留其开放状态。 */
     public synchronized TimerState mergeSegments(String firstId, String secondId, String category) {
+        return mergeSegments(firstId, secondId, category, null);
+    }
+
+    public synchronized TimerState mergeSegments(String firstId, String secondId, String category, Long expectedRevision) {
         requireCategory(category);
-        TimerState s = copy();
+        TimerState s = editCopy(expectedRevision);
         TimerState.Segment first = find(s, firstId);
         TimerState.Segment second = find(s, secondId);
         int index = s.segments.indexOf(first);
@@ -561,6 +569,13 @@ public class TimerRepository {
     private TimerState copy() {
         requireOrdinaryWrite();
         return TimerState.fromJson(state.toJson());
+    }
+
+    private TimerState editCopy(Long expectedRevision) {
+        TimerState candidate = copy();
+        if (expectedRevision != null && candidate.revision != expectedRevision)
+            throw new IllegalStateException("计时记录已变化，请重新打开这条记录");
+        return candidate;
     }
 
     private TimerState runningCopy() {

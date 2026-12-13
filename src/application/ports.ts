@@ -60,11 +60,13 @@ export interface TimerPort {
   restartSession(): Promise<LiveState>;
   setNote(options: { segmentId: string; note: string }): Promise<LiveState>;
   setSegmentDetails(options: {
+    expectedRevision?: number;
     segmentId: string;
     note: string;
     category: SegmentCategory;
   }): Promise<LiveState>;
   mergeSegments(options: {
+    expectedRevision?: number;
     firstId: string;
     secondId: string;
     category: SegmentCategory;

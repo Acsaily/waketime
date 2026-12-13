@@ -32,10 +32,10 @@ export function watch(device, emit, now, wait, duration) {
   if (
     result.status !== 0 ||
     pkg.packageName !== preview ||
-    pkg.versionCode !== 18 ||
+    ![18, 19].includes(pkg.versionCode) ||
     !pkg.debuggable
   ) {
-    throw new Error('expected debug cycle preview 18');
+    throw new Error('expected debug cycle preview 18 or 19');
   }
   let previous = readWindow(device);
   const end = now() + duration;

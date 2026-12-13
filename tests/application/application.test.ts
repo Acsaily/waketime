@@ -680,6 +680,23 @@ describe('application coordination without React', () => {
     },
   );
 
+  it('rejects a displayed edit or merge if a notification committed before the queued read', async () => {
+    const f = fixture();
+    await f.app.initialize();
+    const revision = f.app.getSnapshot().live!.revision;
+    f.notificationLap();
+    const committed = f.nativeState();
+    await expect(
+      f.app.updateSegment(base, 'j', { category: 'daily', note: 'old draft' }, revision),
+    ).rejects.toThrow('已变化');
+    await expect(f.app.mergeSegments(base, 'j', 'new-1', 'work', revision)).rejects.toThrow(
+      '已变化',
+    );
+    expect(f.nativeState()).toEqual(committed);
+    await f.app.refreshLive();
+    expect(f.persisted().cycles[0].session!.segments).toEqual(committed.segments);
+  });
+
   it('active split rejects stale expected segments after a notification lap', async () => {
     const f = fixture();
     await f.app.initialize();
