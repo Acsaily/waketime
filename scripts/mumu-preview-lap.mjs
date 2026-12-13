@@ -276,11 +276,16 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     evidenceDir,
   });
   console.log(evidenceDir);
-  const result = await device.previewNotificationLap({
-    baseline: o.baseline,
-    allowRawData: o['allow-raw-data'],
-    execute: o.execute,
-  });
-  console.log(result);
-  if (!result.recordsVerified) process.exitCode = 9;
+  // The guard lazily imports this module. Let module evaluation finish before
+  // waiting for the guarded session, including when invoked as the CLI.
+  device
+    .previewNotificationLap({
+      baseline: o.baseline,
+      allowRawData: o['allow-raw-data'],
+      execute: o.execute,
+    })
+    .then((result) => {
+      console.log(result);
+      if (!result.recordsVerified) process.exitCode = 9;
+    });
 }
