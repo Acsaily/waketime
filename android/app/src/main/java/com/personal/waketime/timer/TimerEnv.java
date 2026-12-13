@@ -19,7 +19,7 @@ public final class TimerEnv {
         return repository;
     }
 
-    private static final class PrefsStore implements TimerRepository.KeyValueStore {
+    static final class PrefsStore implements TimerRepository.KeyValueStore {
         private final SharedPreferences prefs;
 
         PrefsStore(Context context) {
@@ -33,10 +33,18 @@ public final class TimerEnv {
 
         @Override
         public void put(String key, String value) {
-            if (!prefs.edit().putString(key, value).commit()) {
-                throw new TimerRepository.UncertainWriteException("原生计时保存失败；请保留记录并重新打开 App");
+            // commit may already have changed the process cache when it throws.
+            // A failed readback is equally ambiguous: preserve the repository's write gate.
+            boolean committed;
+            String readback;
+            try {
+                committed = prefs.edit().putString(key, value).commit();
+                readback = committed ? prefs.getString(key, null) : null;
+            } catch (RuntimeException failure) {
+                throw new TimerRepository.UncertainWriteException("原生计时保存结果不确定；请保留记录并重新打开 App");
             }
-            if (!value.equals(prefs.getString(key, null))) throw new TimerRepository.UncertainWriteException("原生计时回读不一致");
+            if (!committed) throw new TimerRepository.UncertainWriteException("原生计时保存失败；请保留记录并重新打开 App");
+            if (!value.equals(readback)) throw new TimerRepository.UncertainWriteException("原生计时回读不一致");
         }
     }
 

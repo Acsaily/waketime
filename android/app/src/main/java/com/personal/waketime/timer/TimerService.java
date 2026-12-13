@@ -18,10 +18,9 @@ import androidx.annotation.Nullable;
 import androidx.core.app.RemoteInput;
 import androidx.core.content.ContextCompat;
 
-/**
- * 前台服务：常驻通知（已清醒秒表 + 计次）。亮屏时每秒刷新一次通知文字，灭屏停更省电；
- * 处理通知栏动作与"直接打字备注"。
- */
+import com.personal.waketime.BuildConfig;
+
+/** 前台计时通知：亮屏每秒刷新，灭屏停更。通知动作只交给原生仓库一次。 */
 public class TimerService extends Service {
     public static final String ACTION_START = "com.personal.waketime.action.START";
     public static final String ACTION_REFRESH = "com.personal.waketime.action.REFRESH";
@@ -32,17 +31,35 @@ public class TimerService extends Service {
 
     public static final int NOTIFICATION_ID = 1;
     private static final long TICK_MS = 1_000L;
+    private static final String RECOVER = "请强行停止应用后重新打开，先核对记录，勿重复操作";
 
-    private TimerRepository repo;
-    private boolean screenOn = true;
-    private final Handler handler = new Handler(Looper.getMainLooper());
-    private final Runnable ticker = new Runnable() {
-        @Override
-        public void run() {
-            if (!pushNotification()) return;
-            if (screenOn) handler.postDelayed(this, TICK_MS);
+    enum Action {
+        LAP, END_NAP, END, REFRESH;
+
+        static Action from(Intent intent) {
+            String action = intent == null ? null : intent.getAction();
+            if (ACTION_LAP.equals(action)) return LAP;
+            if (ACTION_END_NAP.equals(action)) return END_NAP;
+            if (ACTION_END.equals(action)) return END;
+            return REFRESH;
         }
-    };
+    }
+    enum Result { RECEIVED, READY, REJECTED, UNCHANGED, COMMITTED, WRITE_UNCERTAIN, READ_FAILED, NOTIFY_FAILED }
+
+    void trace(Action action, Result result, long revision) {
+        if (BuildConfig.DEBUG && BuildConfig.APPLICATION_ID.equals("com.personal.waketime.offline.cyclepreview")) {
+            android.util.Log.i("WakePreviewAction", action + " " + result + " rev=" + revision);
+        }
+    }
+
+    private boolean screenOn = true;
+    private boolean ticking;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final Runnable ticker = this::tick;
+
+    void tick() {
+        if (ticking && screenOn && pushNotification(Action.REFRESH)) handler.postDelayed(ticker, TICK_MS);
+    }
 
     private final BroadcastReceiver screenReceiver = new BroadcastReceiver() {
         @Override
@@ -50,7 +67,7 @@ public class TimerService extends Service {
             String action = intent.getAction();
             if (Intent.ACTION_SCREEN_ON.equals(action)) {
                 screenOn = true;
-                startTicking();
+                if (ticking) startTicking();
             } else if (Intent.ACTION_SCREEN_OFF.equals(action)) {
                 screenOn = false;
                 handler.removeCallbacks(ticker);
@@ -76,7 +93,6 @@ public class TimerService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
-        repo = TimerEnv.repo(this);
         TimerNotifications.ensureChannel(this);
         // 服务可能在灭屏时被系统重建，此时收不到 SCREEN_OFF，需要主动查一次
         android.os.PowerManager pm = (android.os.PowerManager) getSystemService(POWER_SERVICE);
@@ -87,63 +103,131 @@ public class TimerService extends Service {
         ContextCompat.registerReceiver(this, screenReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED);
     }
 
+    // Resolve the process singleton inside the guarded read, including cold-load repairs.
+    TimerRepository repository() { return TimerEnv.repo(this); }
+
+    private static boolean needsNotification(TimerState state) {
+        return state.notificationsEnabled && (TimerState.STATUS_RUNNING.equals(state.status)
+                || "needs-review".equals(state.lifecycle) || !state.maintenanceOperationId.isEmpty());
+    }
+
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        String action = intent == null ? ACTION_REFRESH : intent.getAction();
-
-        TimerState state = repo.getState();
-        if ((!TimerState.STATUS_RUNNING.equals(state.status) && !"needs-review".equals(state.lifecycle) && state.maintenanceOperationId.isEmpty()) || !state.notificationsEnabled) {
-            stopSelf();
-            return START_NOT_STICKY;
+        Action action = Action.from(intent);
+        if (action != Action.REFRESH) trace(action, Result.RECEIVED, -1);
+        TimerRepository repo;
+        TimerState state;
+        try {
+            repo = repository();
+            state = repo.getState();
+        } catch (RuntimeException failure) {
+            // Satisfy a cold getForegroundService launch without offering stale actions.
+            try { promote(null); }
+            catch (RuntimeException unavailable) { trace(action, Result.NOTIFY_FAILED, -1); }
+            return storageFailure(action, failure, -1);
+        }
+        boolean active = needsNotification(state);
+        try {
+            // Even a stale action may have launched a cold foreground service.
+            promote(active ? state : null);
+        } catch (RuntimeException failure) {
+            return notificationFailure(action, state.revision);
+        }
+        if (!active) {
+            if (action != Action.REFRESH) trace(action, Result.REJECTED, state.revision);
+            return stopTimerService();
         }
 
-        // 所有入口（包括通知栏冷启动触发的 LAP）都必须先进入前台，否则会触发
-        // ForegroundServiceDidNotStartInTimeException。
-        Notification notification = TimerNotifications.timer(this, state, System.currentTimeMillis());
+        if (action != Action.REFRESH) {
+            trace(action, Result.READY, state.revision);
+            try {
+                TimerState after;
+                switch (action) {
+                    case LAP: after = repo.lap(readReply(intent), "notification"); break;
+                    case END_NAP: after = repo.endNap(); break;
+                    case END: after = repo.endSession(); break;
+                    default: throw new AssertionError(action);
+                }
+                trace(action, after.revision == state.revision ? Result.UNCHANGED : Result.COMMITTED, after.revision);
+                if (action == Action.END) return stopTimerService();
+            } catch (TimerRepository.UncertainWriteException failure) {
+                // The disk may already contain this action. Do not read, retry or restart the ticker.
+                return storageFailure(action, failure, state.revision);
+            } catch (RuntimeException rejected) {
+                trace(action, Result.REJECTED, state.revision);
+                showMessage("操作未完成，请打开应用核对当前计时状态");
+            }
+        }
+        if (!pushNotification(action)) return START_NOT_STICKY;
+        startTicking();
+        return START_STICKY;
+    }
+
+    private int stopTimerService() {
+        ticking = false;
+        handler.removeCallbacks(ticker);
+        stopSelf();
+        return START_NOT_STICKY;
+    }
+
+    private int storageFailure(Action action, RuntimeException failure, long revision) {
+        trace(action, failure instanceof TimerRepository.UncertainWriteException
+                ? Result.WRITE_UNCERTAIN : Result.READ_FAILED, revision);
+        showMessage(RECOVER);
+        return stopTimerService();
+    }
+
+    private int notificationFailure(Action action, long revision) {
+        trace(action, Result.NOTIFY_FAILED, revision);
+        showMessage("通知不可用，请打开应用核对记录，勿重复操作");
+        return stopTimerService();
+    }
+
+    private void startTicking() {
+        ticking = true;
+        handler.removeCallbacks(ticker);
+        if (screenOn) handler.post(ticker);
+    }
+
+    private boolean pushNotification(Action action) {
+        TimerState state;
+        try {
+            state = repository().getState();
+        } catch (RuntimeException failure) {
+            storageFailure(action, failure, -1);
+            return false;
+        }
+        if (!needsNotification(state)) {
+            stopTimerService();
+            return false;
+        }
+        try {
+            publish(state);
+            return true;
+        } catch (RuntimeException failure) {
+            notificationFailure(action, state.revision);
+            return false;
+        }
+    }
+
+    void promote(@Nullable TimerState state) {
+        Notification notification = state == null ? TimerNotifications.unavailable(this)
+                : TimerNotifications.timer(this, state, System.currentTimeMillis());
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
         } else {
             startForeground(NOTIFICATION_ID, notification);
         }
-
-        try {
-            if (ACTION_LAP.equals(action)) {
-                repo.lap(readReply(intent), "notification");
-            } else if (ACTION_END_NAP.equals(action)) {
-                repo.endNap();
-            } else if (ACTION_END.equals(action)) {
-                repo.endSession();
-                stopSelf();
-                return START_NOT_STICKY;
-            }
-        } catch (RuntimeException e) {
-            // 通知可能尚未更新就被再次点击：拒绝旧动作，但不能让前台服务崩溃。
-            android.util.Log.w("WakeTimer", "通知动作未完成", e);
-            android.widget.Toast.makeText(this, "操作未完成：" + e.getMessage(),
-                    android.widget.Toast.LENGTH_SHORT).show();
-        }
-        pushNotification();
-        startTicking();
-        return START_STICKY;
     }
 
-    private void startTicking() {
-        handler.removeCallbacks(ticker);
-        if (screenOn) handler.post(ticker);
+    void showMessage(String message) {
+        android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_LONG).show();
     }
 
-    /** 刷新通知；返回 false 表示已不在计时，服务应停止。 */
-    private boolean pushNotification() {
-        TimerState state = repo.getState();
-        if ((!TimerState.STATUS_RUNNING.equals(state.status) && !"needs-review".equals(state.lifecycle) && state.maintenanceOperationId.isEmpty()) || !state.notificationsEnabled) {
-            stopSelf();
-            return false;
-        }
+    void publish(TimerState state) {
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-        if (nm == null) return false;
-        // 同一 id 再 notify 一次：既能更新文字，也能关闭"直接回复"的输入框
+        if (nm == null) throw new IllegalStateException("通知服务不可用");
         nm.notify(NOTIFICATION_ID, TimerNotifications.timer(this, state, System.currentTimeMillis()));
-        return true;
     }
 
     private String readReply(Intent intent) {
