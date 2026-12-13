@@ -92,7 +92,7 @@ public final class TimerNotifications {
                 : "点「计次」切一段，分类与备注回 App 补");
         NotificationCompat.Builder b = new NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_stat_waketime)
-                .setContentTitle(title)
+                .setContentTitle(PreviewMarker.title(context, title))
                 .setContentText(body)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)

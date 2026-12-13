@@ -787,6 +787,82 @@ export function createMumuDevice(options) {
     return destination;
   }
 
+  // Only the preview-specific proof may recognize an SDK 35 non-component
+  // NotificationShade. Never expose that recognition to generic shell/tap callers.
+  let previewAttempted = false;
+  async function previewNotificationLap({ execute, allowRawData, baseline } = {}) {
+    if (
+      previewAttempted ||
+      ownershipLost ||
+      ownedSurface ||
+      execute !== true ||
+      allowRawData !== 'synthetic' ||
+      !evidenceDir ||
+      !baseline ||
+      Number(instance) !== 2 ||
+      instanceName !== 'Android Device-2' ||
+      packageName !== 'com.personal.waketime.offline.cyclepreview'
+    ) {
+      throw new MumuGuardError('PREVIEW_BLOCKED', 'a fresh dedicated preview session is required');
+    }
+    previewAttempted = true;
+    const { prepareLap } = await import('./mumu-preview-lap.mjs');
+    const readOnly = {
+      verifyIdentity,
+      identity: () => identity,
+      assertForeground,
+      readFile,
+      readFileRaw,
+      dumpsysPackage,
+      logcat,
+      execOut,
+      shell(argv, opts) {
+        if (!['dumpsys', 'uiautomator', 'rm'].includes(argv[0]))
+          throw new MumuGuardError('PREVIEW_BLOCKED', 'read-only proof');
+        return shell(argv, opts);
+      },
+    };
+    const proof = prepareLap(readOnly, {
+      baseline,
+      evidenceDir: resolveEvidenceDir({ dir: evidenceDir }),
+      clock,
+      sleep,
+    });
+    try {
+      proof.beforeExpand();
+      verifyIdentity();
+      assertForeground();
+      runAdb(['shell', 'cmd', 'statusbar', 'expand-notifications']);
+      proof.acquire();
+      ownedSurface = SYSTEM_UI;
+      // point() verifies the same focused window and the marked control twice,
+      // rechecks device/record identity, then durably consumes the attempt.
+      const { x, y } = proof.point();
+      if (ownershipLost || ownedSurface !== SYSTEM_UI)
+        throw new MumuGuardError('PREVIEW_BLOCKED', 'lost shade ownership');
+      runAdb(['shell', 'input', 'tap', String(x), String(y)], {
+        note: 'single verified preview notification lap',
+      });
+      // Dismiss only this still-focused, owned shade. Never send Back if it
+      // auto-collapsed or if another surface took over. No fallback/retry.
+      if (proof.needsCollapse()) {
+        runAdb(['shell', 'input', 'keyevent', 'KEYCODE_BACK'], {
+          note: 'dismiss verified preview shade',
+        });
+      }
+      return proof.finish();
+    } catch (error) {
+      ownershipLost = true;
+      ownedSurface = null;
+      try {
+        proof.stopped();
+      } catch {
+        /* keep the original refusal */
+      }
+      throw error;
+    }
+  }
+
   function logcat(lines = 200) {
     const count = Math.max(1, Math.min(Number(lines) || 200, 500));
     return runAdb(['logcat', '-d', '-t', String(count)], {
@@ -817,6 +893,7 @@ export function createMumuDevice(options) {
     launchApp,
     forceStopApp,
     setNotificationShade,
+    previewNotificationLap,
     installUpgrade,
     installFresh,
     stageSyntheticFixture,

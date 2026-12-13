@@ -24,7 +24,8 @@ function readWindow(device) {
   return lines;
 }
 
-export function watch(device, emit, now, wait, duration) {
+// Also usable by a single-handle guarded notification test between observations.
+export function arm(device, emit) {
   device.verifyIdentity();
   device.assertForeground();
   const result = device.dumpsysPackage();
@@ -32,16 +33,14 @@ export function watch(device, emit, now, wait, duration) {
   if (
     result.status !== 0 ||
     pkg.packageName !== preview ||
-    ![18, 19].includes(pkg.versionCode) ||
+    ![18, 19, 20].includes(pkg.versionCode) ||
     !pkg.debuggable
   ) {
-    throw new Error('expected debug cycle preview 18 or 19');
+    throw new Error('expected debug cycle preview 18, 19 or 20');
   }
   let previous = readWindow(device);
-  const end = now() + duration;
   emit('ARMED');
-  while (now() < end) {
-    wait(1000);
+  return () => {
     const lines = readWindow(device);
     // Match the longest suffix/prefix overlap. Raw lines never leave this process.
     let overlap = Math.min(previous.length, lines.length);
@@ -52,6 +51,15 @@ export function watch(device, emit, now, wait, duration) {
       if (match) emit(`${match[1]} ${match[2]} rev=${match[3]}`);
     }
     previous = lines;
+  };
+}
+
+export function watch(device, emit, now, wait, duration) {
+  const sample = arm(device, emit);
+  const end = now() + duration;
+  while (now() < end) {
+    wait(1000);
+    sample();
   }
   emit('DONE');
 }
