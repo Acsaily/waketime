@@ -1,4 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
+import { writeFile } from 'node:fs/promises';
+import { buildCalendarDayTotals, dateKeyOfMs } from '../../src/modules/analytics/index';
 import { applyLiveState, defaultData } from '../../src/application/index';
 import type { AppData, LiveState } from '../../src/application/index';
 
@@ -171,7 +173,34 @@ async function bridge(page: Page, initial: LiveState) {
             const state = get();
             if (method === 'getDeviceInfo')
               return { sdkInt: 36, model: 'synthetic', notificationsGranted: false };
-            if (method === 'getState') return state;
+            if (method === 'getState') {
+              const lead = localStorage.getItem('fixture:wallLead');
+              if (lead !== null) {
+                const wall = Date.now();
+                const timeline = wall - Number(lead);
+                const limit = state.reviewBoundary!.limitAtMs;
+                if (timeline >= limit && state.lifecycle === 'active') {
+                  state.lifecycle = 'needs-review';
+                  state.status = 'ended';
+                  state.reviewBoundary!.blockedAtMs = limit;
+                  state.segments.at(-1)!.endAtMs = limit;
+                  state.unknownIntervals!.push({
+                    id: 'cutoff',
+                    cycleId: state.cycleId,
+                    startAtMs: limit,
+                    endAtMs: null,
+                    reason: 'missed-recording',
+                  });
+                  state.revision!++;
+                  save(state);
+                }
+                const reads = JSON.parse(localStorage.getItem('fixture:reads') ?? '[]');
+                reads.push({ wall, timeline, status: state.status });
+                localStorage.setItem('fixture:reads', JSON.stringify(reads));
+                return { ...state, observedAtMs: wall, effectiveAtMs: timeline };
+              }
+              return state;
+            }
             if (method === 'startCycle') {
               const wakeAtMs = Number(args.wakeAtMs);
               const sleepAtMs = Number(args.sleepAtMs);
@@ -283,6 +312,174 @@ async function bridge(page: Page, initial: LiveState) {
     });
   }, initial);
 }
+
+test.describe('visible safety boundary', () => {
+  test.use({
+    viewport: { width: 360, height: 800 },
+    timezoneId: 'Asia/Shanghai',
+    reducedMotion: 'reduce',
+  });
+  const limit = at('21:49'),
+    wake = limit - 86400000;
+  const pause = at('13:49') + 13120,
+    resume = pause + 74031;
+  const tail = at('19:14') + 12246;
+  const initial: LiveState = {
+    cycleId: 'synthetic',
+    sessionId: 'timer',
+    sleepAtMs: wake - 3600000,
+    wakeAtMs: wake,
+    targetAtMs: limit - 3600000,
+    sessionStartedAtMs: resume,
+    status: 'running',
+    lifecycle: 'active',
+    revision: 8,
+    clockAnomaly: false,
+    notificationsEnabled: false,
+    reviewBoundary: { limitAtMs: limit, confirmations: [] },
+    unknownIntervals: [
+      {
+        cycleId: 'synthetic',
+        id: 'pause',
+        reason: 'missed-recording',
+        startAtMs: pause,
+        endAtMs: resume,
+      },
+    ],
+    segments: [
+      segment('early', 1, wake, pause),
+      segment('known', 2, resume, tail, 'work', '保留'),
+      segment('open', 3, tail, 0),
+    ],
+  };
+  for (const event of ['notification', 'resume'] as const)
+    test(`a separate freeze on ${event} cancels a pending deadline`, async ({ page }) => {
+      await page.clock.install({ time: new Date(limit - 60000) });
+      await page.clock.pauseAt(new Date(limit - 1000));
+      await bridge(page, { ...initial, notificationsEnabled: true });
+      await page.goto('/');
+      await expect(page.getByRole('region', { name: '计时状态' })).toContainText('正在计时');
+      await page.evaluate(() => localStorage.setItem('fixture:wallLead', '3823'));
+      await page.clock.runFor(1000);
+      await expect
+        .poll(async () => page.evaluate(() => localStorage.getItem('fixture:reads')))
+        .toContain('running');
+      // The service commits before the suspended window has run its due timers.
+      await page.clock.setSystemTime(new Date(limit + 4120));
+      await page.evaluate(async (event) => {
+        const cap = (
+          window as unknown as {
+            Capacitor: { nativePromise: (plugin: string, method: string) => Promise<unknown> };
+          }
+        ).Capacitor;
+        await cap.nativePromise('WakeTimer', 'getState');
+        window.dispatchEvent(
+          new Event(event === 'notification' ? 'wakeTimerNotificationChanged' : 'fixture:resume'),
+        );
+      }, event);
+      await expect
+        .poll(async () => (await readHistory(page)).cycles[0].lifecycle)
+        .toBe('needs-review');
+      await page.clock.runFor(5000);
+      const reads = await page.evaluate(() => JSON.parse(localStorage.getItem('fixture:reads')!));
+      expect(reads.map((r: { status: string }) => r.status)).toEqual(['running', 'ended', 'ended']);
+      expect((await readHistory(page)).cycles[0].session?.segments).toEqual(
+        (await readNative(page)).segments,
+      );
+    });
+
+  for (const service of [false, true])
+    test(`early wall read catches up without leaving Today, service=${service}`, async ({
+      page,
+    }, info) => {
+      await page.clock.install({ time: new Date(limit - 60000) });
+      await page.clock.pauseAt(new Date(limit - 1000));
+      await bridge(page, { ...initial, notificationsEnabled: service });
+      await page.goto('/');
+      const status = page.getByRole('region', { name: '计时状态' });
+      await expect(status).toContainText('正在计时');
+      await page.evaluate(() => localStorage.setItem('fixture:wallLead', '3823'));
+      await page.clock.runFor(1000);
+      const reads = () =>
+        page.evaluate(() => JSON.parse(localStorage.getItem('fixture:reads') ?? '[]'));
+      await expect
+        .poll(reads)
+        .toEqual([{ wall: limit, timeline: limit - 3823, status: 'running' }]);
+      const early = await page.getByRole('region', { name: '今日累计' }).innerText();
+      await page.clock.runFor(3822);
+      expect((await readNative(page)).status).toBe('running');
+      await page.clock.runFor(1);
+      if (service) {
+        // Model the service committing separately, even if its window signal is missed.
+        await page.evaluate(async () => {
+          const cap = (
+            window as unknown as {
+              Capacitor: { nativePromise: (plugin: string, method: string) => Promise<unknown> };
+            }
+          ).Capacitor;
+          await cap.nativePromise('WakeTimer', 'getState');
+        });
+      }
+      await page.clock.runFor(1000);
+      const atBoundary = await readHistory(page);
+      await page.clock.fastForward(at('23:12') - limit - 4823);
+      await expect(status).toContainText('待确认');
+      const today = page.getByRole('region', { name: '今日累计' });
+      const data = await readHistory(page),
+        native = await readNative(page);
+      const daily = buildCalendarDayTotals(data.cycles, at('23:12')).get(dateKeyOfMs(limit));
+      await writeFile(
+        info.outputPath('before-sleep.json'),
+        JSON.stringify(
+          {
+            early,
+            reads: await reads(),
+            native,
+            atBoundary,
+            data,
+            daily,
+            today: await today.innerText(),
+          },
+          null,
+          2,
+        ),
+      );
+      await page.screenshot({ path: info.outputPath('before-sleep.png') });
+      await expect(today).toContainText('清醒 21h47m · 睡眠 0m · 待确认 1h24m');
+      expect(early).toContain('清醒 21h47m');
+      expect(native.lifecycle).toBe('needs-review');
+      expect(native.segments[2].endAtMs).toBe(limit);
+      expect(atBoundary.cycles[0].lifecycle).toBe('needs-review');
+      expect(data.cycles[0].session!.segments).toEqual(native.segments);
+      expect(data.cycles[0].unknownIntervals).toEqual(native.unknownIntervals);
+      expect(daily).toMatchObject({ totalMs: 78465969, unknownMs: 5054031 });
+      expect((await reads()).length).toBe(service ? 3 : 2);
+      await page.getByRole('button', { name: '记录睡眠' }).click();
+      const dialog = page.getByRole('dialog');
+      await dialog.getByLabel('或者手动选起床时间').fill('2026-11-18T23:10');
+      await dialog.getByLabel(/入睡时间/).fill('2026-11-18T22:10');
+      await dialog.getByRole('button', { name: '保存并开始计时' }).click();
+      await expect(dialog).toHaveCount(0);
+      await expect(today).toContainText('清醒 21h49m · 睡眠 1h · 待确认 22m');
+      const saved = await readHistory(page);
+      expect(saved.cycles).toHaveLength(2);
+      expect(saved.cycles[0].session?.segments).toMatchObject([
+        { startAtMs: at('23:10'), endAtMs: 0 },
+      ]);
+      expect(saved.cycles[1].session?.segments).toEqual(native.segments);
+      expect(saved.cycles[1].unknownIntervals).toEqual([
+        initial.unknownIntervals![0],
+        { ...native.unknownIntervals![1], endAtMs: at('22:10') },
+      ]);
+      await page.reload();
+      await expect(status).toContainText('23:10 起');
+      expect((await readHistory(page)).cycles).toEqual(saved.cycles);
+      await page.getByRole('button', { name: '历史' }).click();
+      await page.getByRole('tab', { name: '每日明细' }).click();
+      await page.getByRole('button', { name: /11月18日，/ }).click();
+      await expect(page.getByRole('button', { name: /21:49 – 22:10.*补记活动/ })).toBeEnabled();
+    });
+});
 
 test.describe('notification sync without leaving Today', () => {
   test.use({

@@ -32,8 +32,9 @@ public class TimerServiceTest {
     }
     private static final class Clock implements TimerRepository.Clock {
         long elapsed = 3600000L;
+        long wallLead;
         @Override public long monoMs() { return elapsed; }
-        @Override public long wallMs() { return 1790000000000L + elapsed; }
+        @Override public long wallMs() { return 1790000000000L + elapsed + wallLead; }
         @Override public String bootId() { return "test"; }
     }
     private final Disk disk = new Disk();
@@ -230,6 +231,62 @@ public class TimerServiceTest {
             disk.uncertain = true;
             send(TimerService.ACTION_LAP);
             assertEquals(List.of(2L, 3L), window.revisions);
+        }
+    }
+
+    @Test public void wallAtLimitCanReadEarlyThenServiceTickSignalsOneDurableFreeze() throws Exception {
+        try (Window window = new Window()) {
+            window.load();
+            send(TimerService.ACTION_START);
+            long limit = repo.getState().limitAtMs;
+            clock.wallLead = 3823;
+            clock.elapsed += limit - clock.wallMs();
+            TimerState early = repo.getState();
+            assertEquals(limit, early.observedWallMs());
+            assertEquals(limit - 3823, early.observedTimelineMs());
+            assertFalse(early.clockAnomaly);
+            assertEquals("running", early.status);
+            clock.elapsed += 3822;
+            service.tick();
+            assertTrue(window.revisions.isEmpty());
+            clock.elapsed++;
+            service.tick();
+            TimerState frozen = TimerState.fromJson(disk.value);
+            assertEquals("needs-review", frozen.lifecycle);
+            assertEquals(limit, frozen.segments.get(0).endAtMs);
+            assertEquals(limit, frozen.unknownIntervals.getJSONObject(0).getLong("startAtMs"));
+            assertEquals(List.of(2L), window.revisions);
+            clock.elapsed += 60000L;
+            send(TimerService.ACTION_START);
+            service.tick();
+            assertEquals(List.of(2L), window.revisions);
+            assertEquals(2, disk.writes);
+        }
+    }
+
+    @Test public void napFreezeOnServiceEntrySignalsEvenIfNotificationDisplayFails() {
+        try (Window window = new Window()) {
+            window.load();
+            repo.startNap();
+            clock.elapsed += TimerMath.DAY_MS;
+            failPublish = true;
+            assertEquals(Service.START_NOT_STICKY, send(TimerService.ACTION_START));
+            assertTrue(repo.getState().blockedDuringNap);
+            assertEquals(List.of(3L), window.revisions);
+        }
+    }
+
+    @Test public void uncertainFreezeIsNotAnnouncedAsCommitted() {
+        try (Window window = new Window()) {
+            window.load();
+            send(TimerService.ACTION_START);
+            clock.elapsed += TimerMath.DAY_MS;
+            disk.uncertain = true;
+            service.tick();
+            service.tick();
+            assertTrue(window.revisions.isEmpty());
+            assertEquals(2, disk.writes);
+            assertEquals(List.of("REFRESH WRITE_UNCERTAIN -1"), events);
         }
     }
 

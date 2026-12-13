@@ -261,20 +261,24 @@ test('missing event fails verification without retrying a possible success', asy
   assert.equal(taps.length, 1);
 });
 
-const preview21 = {
-  baselineVersion: 21,
-  installedVersion: 21,
-  proof: `2200 ${token.replace('WT20-', 'WT21-')}`,
-  xml: (x) => x.replace('WT20-', 'WT21-'),
-};
-test('accepts version 21 only with matching baseline, private process marker and row', async (t) => {
-  const { create, taps, request } = fixture(t, preview21);
-  const result = await create().previewNotificationLap(request);
-  assert.equal(result.recordsVerified, true);
-  assert.equal(taps.length, 1);
+const preview = (version) => ({
+  baselineVersion: version,
+  installedVersion: version,
+  proof: `2200 ${token.replace('WT20-', `WT${version}-`)}`,
+  xml: (x) => x.replace('WT20-', `WT${version}-`),
 });
+const preview21 = preview(21);
+for (const version of [21, 22])
+  test(`accepts version ${version} only with matching baseline, private process marker and row`, async (t) => {
+    const { create, taps, request } = fixture(t, preview(version));
+    const result = await create().previewNotificationLap(request);
+    assert.equal(result.recordsVerified, true);
+    assert.equal(taps.length, 1);
+  });
 
 for (const [name, options] of Object.entries({
+  '21 marker on 22': { ...preview(22), proof: preview21.proof, xml: preview21.xml },
+  '22 with changed baseline': { ...preview(22), baselineVersion: 21 },
   'old proof on new preview': { baselineVersion: 21, installedVersion: 21 },
   'old baseline for new preview': { ...preview21, baselineVersion: 20 },
   'old notification for new preview': { ...preview21, xml: (x) => x },

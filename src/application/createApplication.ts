@@ -160,9 +160,22 @@ export function createApplication({
     requireWritable();
   };
 
-  const refreshLive = () =>
+  const refreshLive = (deadline?: Pick<LiveState, 'cycleId' | 'revision'>) =>
     queueEdit(async () => {
       if (!isNativePlatform) return null;
+      // Recheck inside the queue: a notification or rollover may already have
+      // superseded this window's scheduled read. Foreground reads stay unconditional.
+      const live = snapshot.live;
+      if (
+        deadline &&
+        (!live ||
+          live.cycleId !== deadline.cycleId ||
+          live.revision !== deadline.revision ||
+          live.lifecycle === 'needs-review' ||
+          live.maintenanceOperationId ||
+          live.status === 'idle')
+      )
+        return live;
       try {
         const state = await timer.getState();
         publish({ live: state });
@@ -172,6 +185,17 @@ export function createApplication({
         }
         if (state.status !== 'idle' && safeToWrite) {
           const next = applyLiveState(snapshot.data, state, clock.now());
+          // The service event may arrive just after our own deadline read.
+          // A revision alone is not proof that the previous mirror save worked.
+          if (
+            state.lifecycle === 'needs-review' &&
+            state.revision !== undefined &&
+            live?.revision === state.revision &&
+            live.cycleId === state.cycleId &&
+            !snapshot.error &&
+            JSON.stringify(next) === JSON.stringify(snapshot.data)
+          )
+            return state;
           await store.save(next);
           writeData(next);
         }

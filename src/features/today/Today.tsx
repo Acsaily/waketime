@@ -72,7 +72,9 @@ export function Today({ api }: { api: AppApi }) {
           reviewBoundary: live.reviewBoundary ?? cycle.reviewBoundary,
           session: {
             id: live.sessionId,
-            status: running ? ('running' as const) : ('ended' as const),
+            // Lock controls at the limit, but never turn an unclosed native tail
+            // into a pause. Attribution already caps it at the safety boundary.
+            status: live.status === 'running' ? ('running' as const) : ('ended' as const),
             startedAtMs: live.sessionStartedAtMs,
             segments,
           },

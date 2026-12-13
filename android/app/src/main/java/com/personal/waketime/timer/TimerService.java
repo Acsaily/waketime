@@ -138,7 +138,7 @@ public class TimerService extends Service {
         TimerState state;
         try {
             repo = repository();
-            state = repo.getState();
+            state = repo.readForNotification(TimerService::signalCommit);
         } catch (RuntimeException failure) {
             // Satisfy a cold getForegroundService launch without offering stale actions.
             try { promote(null); }
@@ -215,7 +215,7 @@ public class TimerService extends Service {
     private boolean pushNotification(Action action) {
         TimerState state;
         try {
-            state = repository().getState();
+            state = repository().readForNotification(TimerService::signalCommit);
         } catch (RuntimeException failure) {
             storageFailure(action, failure, -1);
             return false;

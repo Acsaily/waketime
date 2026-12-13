@@ -509,6 +509,80 @@ describe('application coordination without React', () => {
     expect(f.persisted().cycles[0].session!.segments[1].source).toBe('notification');
   });
 
+  it('drops a queued deadline behind a new cycle instead of reading or rewriting it', async () => {
+    const f = fixture();
+    await f.app.initialize();
+    const old = f.app.getSnapshot().live!;
+    f.setTime(T + 26 * H);
+    const next = f.app.beginNextCycle({
+      sleepAtMs: T + 16 * H,
+      wakeAtMs: T + 24 * H,
+      sleepDurationMs: 8 * H,
+    });
+    const pending = f.app.refreshLive(old);
+    await next;
+    const calls = f.calls.length;
+    await pending;
+    expect(f.app.getSnapshot().live!.cycleId).not.toBe(old.cycleId);
+    expect(f.calls.slice(calls)).toEqual([]);
+    expect(f.persisted().cycles[0].session!.segments).toEqual(f.nativeState().segments);
+  });
+
+  function freezeState(old: LiveState): LiveState {
+    return {
+      ...old,
+      revision: 1,
+      status: 'ended',
+      lifecycle: 'needs-review',
+      reviewBoundary: { limitAtMs: T + 24 * H, blockedAtMs: T + 24 * H, confirmations: [] },
+      segments: [{ ...old.segments[0], endAtMs: T + 24 * H }],
+      unknownIntervals: [
+        {
+          id: 'freeze',
+          cycleId: base,
+          reason: 'missed-recording',
+          startAtMs: T + 24 * H,
+          endAtMs: null,
+        },
+      ],
+    };
+  }
+
+  it.each([true, false])(
+    'mirrors a single freeze once when the service and deadline race (deadline first: %s)',
+    async (first) => {
+      const f = fixture();
+      await f.app.initialize();
+      const old = f.app.getSnapshot().live!;
+      f.setTime(T + 25 * H);
+      f.replaceNative(freezeState(old));
+      const n = f.saves.length;
+      await Promise.all([
+        f.app.refreshLive(first ? old : undefined),
+        f.app.refreshLive(first ? undefined : old),
+      ]);
+      expect(f.persisted().cycles[0].lifecycle).toBe('needs-review');
+      expect(f.saves.length).toBe(n + 1);
+    },
+  );
+
+  it('a failed freeze mirror can still retry on foreground', async () => {
+    const f = fixture();
+    await f.app.initialize();
+    const old = f.app.getSnapshot().live!;
+    f.setTime(T + 25 * H);
+    f.replaceNative(freezeState(old));
+    const n = f.saves.length;
+    f.saveFaults.push(fail);
+    await f.app.refreshLive(old);
+    expect(f.app.getSnapshot().live!.lifecycle).toBe('needs-review');
+    expect(f.persisted().cycles[0].session?.status).toBe('running');
+    await f.app.refreshLive();
+    expect(f.persisted().cycles[0].session?.status).toBe('ended');
+    await f.app.refreshLive(old);
+    expect(f.saves.length).toBe(n + 2);
+  });
+
   it('refresh failure reports null while retaining latest native state but not unsaved mirror', async () => {
     const f = fixture();
     await f.app.initialize();

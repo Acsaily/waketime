@@ -62,6 +62,19 @@ public class TimerRepository {
         return state;
     }
 
+    /** A service read can itself commit a freeze. Notify only for that transition,
+     * after persistence and outside the lock. Bridge reads already return it to the UI. */
+    TimerState readForNotification(Runnable onFreeze) {
+        TimerState observed;
+        synchronized (this) {
+            boolean alreadyFrozen = "needs-review".equals(state.lifecycle);
+            observed = getState();
+            if (alreadyFrozen || !"needs-review".equals(observed.lifecycle)) return observed;
+        }
+        onFreeze.run();
+        return observed;
+    }
+
     /** Isolated read-only projection at one capture instant. */
     public static final class Capture {
         public final TimerState state;

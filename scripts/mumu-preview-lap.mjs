@@ -76,7 +76,10 @@ function verifyRecords(before, after, events) {
 
 function previewVersion(snapshot) {
   const { packageName, versionCode } = snapshot.packageInfo;
-  check(packageName === previewPackage && [20, 21].includes(versionCode), 'unsupported preview');
+  check(
+    packageName === previewPackage && [20, 21, 22].includes(versionCode),
+    'unsupported preview',
+  );
   return versionCode;
 }
 
@@ -141,7 +144,7 @@ export function prepareLap(device, { evidenceDir, baseline, clock, sleep }) {
   check(!origin.open, 'must begin in preview');
   const marker = () => {
     const value = device.readFile('cache/exports/preview-notification-proof.txt');
-    const parts = /^(\d+) (WT(20|21)-[a-f0-9]{24})$/.exec(value.text ?? '');
+    const parts = /^(\d+) (WT(20|21|22)-[a-f0-9]{24})$/.exec(value.text ?? '');
     check(
       value.exists && parts && parts[1] === origin.appPid && parts[3] === String(version),
       'no proof for current preview process',

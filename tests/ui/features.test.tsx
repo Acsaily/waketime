@@ -169,6 +169,33 @@ describe('feature UI and application boundary', () => {
     expect(api.feedback).toHaveBeenLastCalledWith(api.data.settings, 'tick');
   });
 
+  it.each(['running', 'napping', 'paused'] as const)(
+    'uses native %s facts while waiting for a boundary read',
+    (mode) => {
+      const { api, active } = fakeApi();
+      active.lifecycle = 'active';
+      active.reviewBoundary = { limitAtMs: T + 2 * H, confirmations: [] };
+      api.data.cycles[0].reviewBoundary = active.reviewBoundary;
+      api.data.cycles[0].lifecycle = 'active';
+      if (mode === 'paused') {
+        active.status = 'ended';
+        active.segments = active.segments.slice(0, 1);
+      } else if (mode === 'napping') active.segments[1].category = 'sleep';
+      const { container } = render(<Today api={{ ...api, now: T + 2.5 * H }} />);
+      expect(screen.getByRole('region', { name: '计时状态' })).toHaveTextContent('待确认');
+      expect(screen.queryByRole('button', { name: '计次' })).toBeNull();
+      expect(container.querySelector('.stopwatch-value')).toHaveTextContent(
+        mode === 'running' ? '02:00:00' : '01:00:00',
+      );
+      expect(container.querySelector('.stopwatch-actions')).toHaveTextContent(
+        mode === 'paused' ? '未知 1h30m' : '未知 30m',
+      );
+      expect(container.querySelector('.sleep-card')).toHaveTextContent(
+        mode === 'napping' ? '补觉 1h' : '补觉 0m',
+      );
+    },
+  );
+
   it('nap controls and cycle confirmation dispatch only intended actions', async () => {
     const { api, active } = fakeApi();
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
