@@ -1,5 +1,5 @@
 export { buildDailyRecords, coverageOf } from './dailyRecords';
-export { buildCalendarDayTotals } from './calendarTotals';
+export { buildCalendarDayTotals, pendingForPeriod, type PendingSegmentRow } from './calendarTotals';
 export { cycleEligibility, cycleAttribution } from './metricEligibility';
 export type { AttributionContext } from './metricEligibility';
 export type { DailyRecord, DailyRecordStatus } from './dailyRecords';

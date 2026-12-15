@@ -47,11 +47,11 @@ test('discards baseline, deduplicates overlap and emits only finite action resul
   ]);
 });
 
-test('supports only the verified notification previews 18 through 22', () => {
-  for (const version of [18, 19, 20, 21, 22]) {
+test('supports only the verified notification previews 18 through 23', () => {
+  for (const version of [18, 19, 20, 21, 22, 23]) {
     assert.deepEqual(capture([[prefix + 'baseline']], pkg, version), ['ARMED', 'DONE']);
   }
-  for (const version of [17, 23]) {
+  for (const version of [17, 24]) {
     assert.throws(() => capture([[prefix + 'baseline']], pkg, version), /preview/);
   }
 });

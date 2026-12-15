@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { Segment } from '../../modules/time-tracking/index';
+import { SegmentRange, shortDuration } from '../../shared/ui/SegmentRange';
 import type { CategoryDefinition } from '../../modules/classification/index';
 import type {
   CategoryEntry,
@@ -7,16 +7,13 @@ import type {
   StatsLevel,
   StatsView,
 } from '../../modules/analytics/index';
-import { entryBucketMs } from '../../modules/analytics/index';
-import { categoryColor } from '../../modules/classification/index';
-import { formatClock, formatHuman } from '../../modules/time-tracking/index';
-import { formatDateShort } from '../../modules/analytics/index';
-
-export interface PendingSegmentRow {
-  cycleId: string;
-  segment: Segment;
-  wakeAtMs: number;
-}
+import { entryBucketMs, type PendingSegmentRow } from '../../modules/analytics/index';
+import {
+  categoryColor,
+  categoryName,
+  PRE_SLEEP_CATEGORY,
+} from '../../modules/classification/index';
+import { formatHuman } from '../../modules/time-tracking/index';
 
 function weekLetter(ms: number): string {
   return ['日', '一', '二', '三', '四', '五', '六'][new Date(ms).getDay()];
@@ -191,42 +188,32 @@ function Donut({
 
 function PendingCard({
   rows,
+  name,
   busy,
   onAllocate,
   onEdit,
 }: {
   rows: PendingSegmentRow[];
+  name: string;
   busy: boolean;
   onAllocate: (row: PendingSegmentRow) => void;
   onEdit: (row: PendingSegmentRow) => void;
 }) {
-  const totalMs = rows.reduce(
-    (sum, row) =>
-      sum + Math.max(0, (row.segment.endAtMs || row.segment.startAtMs) - row.segment.startAtMs),
-    0,
-  );
+  const totalMs = rows.reduce((sum, row) => sum + row.periodMs, 0);
   return (
     <section className="section stats-pending">
       <div className="section-head">
         <span>睡前时间待分配</span>
-        <span className="small muted">{formatHuman(totalMs)}</span>
+        <span className="small muted">本期 {shortDuration(totalMs)}</span>
       </div>
-      <p className="hint">
-        记录睡眠后，入睡前尚未分类的计时尾段会归到这里。分配后会从「睡前时间」移到你选的分类，历史与统计同步更新。
-      </p>
+      <p className="hint">「{name}」已计入总清醒。分配会更改整段分类，只改一部分请先拆分。</p>
       <div className="pending-list">
         {rows.slice(0, 6).map((row) => {
-          const end = row.segment.endAtMs || row.segment.startAtMs;
           return (
-            <div className="pending-row" key={`${row.cycleId}:${row.segment.id}`}>
+            <div className="pending-row" key={JSON.stringify([row.cycleId, row.segment.id])}>
               <div className="pending-head">
-                <span className="mono">
-                  {formatDateShort(row.wakeAtMs)} {formatClock(row.segment.startAtMs)}–
-                  {formatClock(end)}
-                </span>
-                <span className="muted">
-                  {formatHuman(Math.max(0, end - row.segment.startAtMs))}
-                </span>
+                <SegmentRange startAtMs={row.segment.startAtMs} endAtMs={row.segment.endAtMs} />
+                <span className="muted">本期 {shortDuration(row.periodMs)}</span>
               </div>
               <div className="pending-actions">
                 <button
@@ -370,7 +357,13 @@ export function CategoryStatsPanel({
       </section>
 
       {pending.length ? (
-        <PendingCard rows={pending} busy={busy} onAllocate={onAllocate} onEdit={onEditPending} />
+        <PendingCard
+          rows={pending}
+          name={categoryName(PRE_SLEEP_CATEGORY, categories)}
+          busy={busy}
+          onAllocate={onAllocate}
+          onEdit={onEditPending}
+        />
       ) : null}
 
       {period.totalMs === 0 ? (

@@ -268,7 +268,7 @@ const preview = (version) => ({
   xml: (x) => x.replace('WT20-', `WT${version}-`),
 });
 const preview21 = preview(21);
-for (const version of [21, 22])
+for (const version of [21, 22, 23])
   test(`accepts version ${version} only with matching baseline, private process marker and row`, async (t) => {
     const { create, taps, request } = fixture(t, preview(version));
     const result = await create().previewNotificationLap(request);
@@ -277,6 +277,10 @@ for (const version of [21, 22])
   });
 
 for (const [name, options] of Object.entries({
+  'unknown preview 24': preview(24),
+  '22 marker on 23': { ...preview(23), proof: preview(22).proof },
+  '22 row on 23': { ...preview(23), xml: preview(22).xml },
+  '22 baseline on 23': { ...preview(23), baselineVersion: 22 },
   '21 marker on 22': { ...preview(22), proof: preview21.proof, xml: preview21.xml },
   '22 with changed baseline': { ...preview(22), baselineVersion: 21 },
   'old proof on new preview': { baselineVersion: 21, installedVersion: 21 },

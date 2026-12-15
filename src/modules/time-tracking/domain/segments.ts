@@ -129,6 +129,7 @@ export function summarizeCycleWindow(
   cycle: Cycle,
   nowMs: number,
   window?: { startAtMs: number; endAtMs: number },
+  onClassified?: (segment: Segment, creditedMs: number) => void,
 ): CycleSummary {
   const attribution = normalizeAttribution(cycle, cycle.unknownIntervals ?? [], nowMs);
   const windowStart = window?.startAtMs ?? -Infinity;
@@ -156,6 +157,7 @@ export function summarizeCycleWindow(
     else if (category !== 'unclassified') {
       categoryMs[category] = (categoryMs[category] ?? 0) + duration;
       classifiedMs += duration;
+      if (duration > 0) onClassified?.(s, duration);
     }
     cursor = Math.max(cursor, stop);
   }

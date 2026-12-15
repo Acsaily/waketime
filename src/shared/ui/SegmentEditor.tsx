@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { Segment } from '../../modules/time-tracking/index';
 import type { CategoryId } from '../../modules/classification/index';
 import { categoryOf, matchesSnapshot, snapshotOf } from '../../modules/time-tracking/index';
-import { formatClock, formatHuman } from '../../modules/time-tracking/index';
+import { SegmentRange, SegmentSummary, type SegmentScope } from './SegmentRange';
 import { Sheet } from './Sheet';
 import { SegmentSplitter } from './SegmentSplitter';
 import {
@@ -29,6 +29,7 @@ export function SegmentEditor({
   now,
   quickNotes,
   title = '编辑这一段',
+  scope,
   onClose,
   onSave,
   onMerge,
@@ -42,6 +43,7 @@ export function SegmentEditor({
   now: number;
   quickNotes: string[];
   title?: string;
+  scope?: SegmentScope;
   onClose: () => void;
   onCorrect?: () => void;
   onSave: (patch: Details) => Promise<void>;
@@ -122,11 +124,12 @@ export function SegmentEditor({
 
   return (
     <Sheet open title={title} busy={busy} onClose={onClose}>
-      <p className="hint mono">
-        {formatClock(segment.startAtMs)} – {latest?.endAtMs ? formatClock(latest.endAtMs) : '现在'}
-        {' · '}
-        {formatHuman(Math.max(0, (latest?.endAtMs || now) - segment.startAtMs))}
-      </p>
+      <SegmentSummary
+        startAtMs={segment.startAtMs}
+        endAtMs={latest?.endAtMs ?? segment.endAtMs}
+        now={now}
+        scope={scope}
+      />
       {onCorrect && !splitting && (
         <button className="btn block" disabled={busy || dirty || !current} onClick={onCorrect}>
           更正时间或撤销补记
@@ -255,8 +258,11 @@ export function SegmentEditor({
             {pair && !dirty ? (
               <div className="merge-preview">
                 <p className="hint mono">
-                  {formatClock(pair.first.startAtMs)} –{' '}
-                  {pair.second.endAtMs ? formatClock(pair.second.endAtMs) : '现在'}
+                  <SegmentRange startAtMs={pair.first.startAtMs} endAtMs={pair.second.endAtMs} />
+                  {scope &&
+                    (pair.first.startAtMs < scope.startMs ||
+                      (pair.second.endAtMs || now) > scope.endMs + 1) &&
+                    ' · 合并包含本期以外的时间'}
                 </p>
                 <p className="hint">
                   {categoryPath(categoryOf(pair.first), categories)} +{' '}

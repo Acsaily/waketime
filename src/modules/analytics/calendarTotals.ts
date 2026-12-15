@@ -9,8 +9,35 @@ import {
   type UnconfirmedInterval,
   type TimeSpan,
 } from '../time-tracking/index';
-import type { CategoryDayTotal } from './categoryStats';
+import { PRE_SLEEP_CATEGORY } from '../classification/index';
+import type { CategoryDayTotal, CategoryPeriod } from './categoryStats';
 import { addLocalDaysMs, dateKeyOfMs, startOfLocalDayMs } from './history';
+
+export interface PendingSegmentRow {
+  cycleId: string | null;
+  segment: Segment;
+  periodMs: number;
+}
+
+interface CalendarDayTotal extends CategoryDayTotal {
+  pending?: PendingSegmentRow[];
+}
+
+/** Calendar days share the original segment object. Only its credited duration is additive. */
+export function pendingForPeriod(
+  days: ReadonlyMap<string, CalendarDayTotal>,
+  period: CategoryPeriod,
+) {
+  const rows = new Map<Segment, PendingSegmentRow>();
+  for (let day = period.startMs; day <= period.endMs; day = addLocalDaysMs(day, 1)) {
+    for (const part of days.get(dateKeyOfMs(day))?.pending ?? []) {
+      const row = rows.get(part.segment);
+      if (row) row.periodMs += part.periodMs;
+      else rows.set(part.segment, { ...part });
+    }
+  }
+  return [...rows.values()].sort((a, b) => b.segment.startAtMs - a.segment.startAtMs);
+}
 
 /** Calendar attribution is a projection; it never edits cycles or splits stopwatch segments. */
 export function buildCalendarDayTotals(
@@ -19,8 +46,8 @@ export function buildCalendarDayTotals(
   unknown: readonly UnconfirmedInterval[] = [],
   onlyDay?: number,
   activities: readonly Segment[] = [],
-): Map<string, CategoryDayTotal> {
-  const result = new Map<string, CategoryDayTotal>();
+): Map<string, CalendarDayTotal> {
+  const result = new Map<string, CalendarDayTotal>();
   const unknownByDay = new Map<string, TimeSpan[]>();
   const selectedStart = onlyDay === undefined ? -Infinity : startOfLocalDayMs(onlyDay);
   const selectedEnd = onlyDay === undefined ? Infinity : addLocalDaysMs(onlyDay, 1);
@@ -52,8 +79,16 @@ export function buildCalendarDayTotals(
   for (const cycle of cycles) {
     const attribution = normalizeAttribution(cycle, cycle.unknownIntervals ?? [], nowMs);
     eachDay(cycle.sleepAtMs, attribution.end, (key, startAtMs, endAtMs) => {
-      const summary = summarizeCycleWindow(cycle, nowMs, { startAtMs, endAtMs });
       const total = totalFor(key);
+      const summary = summarizeCycleWindow(
+        cycle,
+        nowMs,
+        { startAtMs, endAtMs },
+        (segment, periodMs) => {
+          if (categoryOf(segment) === PRE_SLEEP_CATEGORY)
+            (total.pending ??= []).push({ cycleId: cycle.id, segment, periodMs });
+        },
+      );
       total.totalMs += summary.awakeMs;
       total.sleepMs += summary.totalSleepMs;
       for (const [id, ms] of Object.entries(summary.categoryMs))
@@ -67,6 +102,8 @@ export function buildCalendarDayTotals(
       const total = totalFor(key),
         id = categoryOf(s),
         ms = Math.min(nowMs, to, s.endAtMs) - Math.max(from, s.startAtMs);
+      if (id === PRE_SLEEP_CATEGORY)
+        (total.pending ??= []).push({ cycleId: null, segment: s, periodMs: ms });
       total.totalMs += ms;
       total.categoryMs[id] = (total.categoryMs[id] ?? 0) + ms;
     });
