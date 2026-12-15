@@ -21,7 +21,7 @@ import java.util.Locale;
  * 一条常驻通知，主角是"已清醒"秒表 + 计次：
  *  - 标题显示 已清醒 HH:MM:SS（服务亮屏时每秒更新一次；灭屏不更新，省电）
  *  - 正文显示 已完成清醒段 N 段 · 参考剩余（倒计时只是参考）
- *  - 动作：计次并备注（RemoteInput，通知栏里直接打字）/ 结束计时
+ *  - 动作：计次（分类与备注回 App 补）或结束补觉 / 结束计时
  *
  * 为什么不用系统 Chronometer：Chronometer 必须把 when 设成醒来时刻（今早 7 点），
  * HyperOS 会按这个时间给通知排序，导致通知沉到列表很下面；而且两条通知会被折叠成
@@ -59,7 +59,23 @@ public final class TimerNotifications {
         return PendingIntent.getForegroundService(context, requestCode, intent, flags);
     }
 
+    // A cold foreground-service launch still needs promotion if storage cannot be read.
+    // Never attach timer actions to an unverified state.
+    static Notification unavailable(Context context) {
+        return new NotificationCompat.Builder(context, CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_stat_waketime)
+                .setContentTitle("请重新打开应用核对计时记录")
+                .setOnlyAlertOnce(true).build();
+    }
+
     public static Notification timer(Context context, TimerState state, long nowMs) {
+        if ("needs-review".equals(state.lifecycle) || !state.maintenanceOperationId.isEmpty()) {
+            return new NotificationCompat.Builder(context, CHANNEL_ID)
+                    .setSmallIcon(R.drawable.ic_stat_waketime)
+                    .setContentTitle(state.maintenanceOperationId.isEmpty() ? "作息待确认" : "恢复维护中")
+                    .setContentText("打开 App 核对记录，普通计时暂停")
+                    .setContentIntent(openApp(context)).setOngoing(true).setOnlyAlertOnce(true).build();
+        }
         long remaining = TimerMath.remainingMs(state.targetAtMs, nowMs);
         long awake = TimerMath.awakeMs(state, nowMs);
         long sinceWake = Math.max(0L, nowMs - state.wakeAtMs);
@@ -76,7 +92,7 @@ public final class TimerNotifications {
                 : "点「计次」切一段，分类与备注回 App 补");
         NotificationCompat.Builder b = new NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_stat_waketime)
-                .setContentTitle(title)
+                .setContentTitle(PreviewMarker.title(context, title))
                 .setContentText(body)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)

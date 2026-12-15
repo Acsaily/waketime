@@ -4,7 +4,9 @@ import type { PdfBlock } from './ports';
 import { formatClock, formatHuman } from '../modules/time-tracking/index';
 import { buildTrend, formatSigned, summarizeTrend } from '../modules/analytics/index';
 import { defaultCategories, type CategoryDefinition } from '../modules/classification/index';
-import { categorySummaryText } from './exportFormat';
+import { attributionText, categorySummaryText, segmentObservedEnd } from './exportFormat';
+import { knownDuration } from '../modules/time-tracking/index';
+import type { AttributionContext } from '../modules/analytics/index';
 
 const WEEKDAY = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 
@@ -14,6 +16,7 @@ export function buildPdfBlocks(
   categories: CategoryDefinition[] = defaultCategories(),
   now: () => number = Date.now,
   scope: 'all' | 'range' = 'all',
+  context: AttributionContext = {},
 ): PdfBlock[] {
   const blocks: PdfBlock[] = [];
   const segs = cycle.session?.segments ?? [];
@@ -56,13 +59,21 @@ export function buildPdfBlocks(
     kind: 'para',
     text: `实际清醒 ${formatHuman(totals.awakeMs)}；${categorySummaryText(totals, categories)}`,
   });
+  if (totals.unknownMs > 0)
+    blocks.push({
+      kind: 'para',
+      text: `待确认 ${formatHuman(totals.unknownMs)}（不计清醒或睡眠）`,
+    });
   blocks.push({
     kind: 'para',
-    text: '补觉不计清醒，未分类含暂停空档；参考截止为主睡眠开始 + 24 小时，不因补觉顺延。',
+    text: cycle.lifecycle
+      ? '补觉和待确认时间不计清醒；参考截止为主睡眠开始 + 24 小时，不因补觉顺延。'
+      : '补觉不计清醒，未分类含暂停空档；参考截止为主睡眠开始 + 24 小时，不因补觉顺延。',
   });
 
   // 波动与超时
-  const trend = buildTrend(allCycles.length > 0 ? allCycles : [cycle], now());
+  blocks.push({ kind: 'para', text: attributionText(cycle, nowMs) });
+  const trend = buildTrend(allCycles.length > 0 ? allCycles : [cycle], nowMs, context);
   const idx = trend.findIndex((d) => d.id === cycle.id);
   if (idx >= 0) {
     const d = trend[idx];
@@ -89,7 +100,7 @@ export function buildPdfBlocks(
     }
     blocks.push({
       kind: 'para',
-      text: `累计：超时 ${formatSigned(s.totalOverrunMs)}，提前 ${formatSigned(s.totalShrinkMs)}，平均睡眠 ${formatHuman(s.avgSleepMs)}`,
+      text: `累计：超时 ${formatSigned(s.totalOverrunMs)}，提前 ${formatSigned(s.totalShrinkMs)}，平均睡眠 ${s.avgSleepMs === null ? '—' : formatHuman(s.avgSleepMs)}${s.sleepSamples !== undefined ? `（${s.sleepSamples} 个有效样本）` : ''}`,
     });
   }
 
@@ -98,8 +109,9 @@ export function buildPdfBlocks(
     blocks.push({ kind: 'para', text: '（当天没有计次记录）' });
   }
   for (const s of segs) {
-    const end = Math.min(s.endAtMs || nowMs, cycle.closedAtMs ?? nowMs);
-    const dur = Math.max(0, end - s.startAtMs);
+    const a = segmentObservedEnd(cycle, nowMs);
+    const end = Math.min(s.endAtMs || a.end, a.end);
+    const dur = knownDuration(s.startAtMs, end, a.unknownSpans);
     const note = s.note?.trim() || '（无备注）';
     blocks.push({
       kind: 'row',

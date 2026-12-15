@@ -2398,7 +2398,7 @@
     {
       "id": "J-start-bounds",
       "scope": "java-only",
-      "label": "Java startCycle rejects wake>now and sleepAt<=0, but accepts a 30m and a 25h sleep that TS validateSleepInput rejects",
+      "label": "Java startCycle rejects wake>now and sleepAt<=0, accepts legacy 30m idle start, rejects new start overlapping the existing active cycle",
       "seed": null,
       "steps": [
         {
@@ -2465,11 +2465,11 @@
             "wakeAtMs": 1794178800000
           },
           "expect": {
+            "reject": true,
             "status": "running",
-            "persisted": true,
             "segments": [
               {
-                "id": "@start-2",
+                "id": "@start-1",
                 "seq": 1,
                 "startAtMs": 1794178800000,
                 "endAtMs": 0,
@@ -2477,10 +2477,7 @@
                 "category": "unclassified",
                 "source": "app"
               }
-            ],
-            "java": {
-              "targetAtMs": 1794175200000
-            }
+            ]
           }
         }
       ]

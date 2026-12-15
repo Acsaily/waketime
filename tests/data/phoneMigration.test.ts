@@ -18,7 +18,7 @@ function verifyMigration(text: string): void {
   const migrated = parseDataText(text);
   expect(migrated !== null, 'migration accepted').toBe(true);
   if (!migrated) return;
-  expect(migrated.schemaVersion, 'schema').toBe(3);
+  expect(migrated.schemaVersion, 'schema').toBe(4);
   expect(migrated.cycles.length, 'cycle count').toBe(raw.cycles.length);
   for (const c of raw.cycles) {
     const next = migrated.cycles.find((n) => n.id === c.id);
@@ -68,7 +68,7 @@ describe('合成备份的隔离迁移与恢复', () => {
   );
   it('schema 3 规范记录逐字段保留', () => {
     const data = golden();
-    expect(parseDataText(JSON.stringify(data))).toEqual(data);
+    expect(parseDataText(JSON.stringify({ ...data, schemaVersion: 3 }))).toEqual(data);
   });
 });
 

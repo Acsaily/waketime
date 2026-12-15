@@ -19,12 +19,18 @@ export const application = createApplication({
   clock,
 });
 
-export function subscribeForeground(listener: () => void): () => void {
+export function subscribeLiveChanges(listener: () => void): () => void {
   if (!timerPort.isNativePlatform) return () => {};
+  // Opening the shade need not background the activity. The event only invalidates
+  // the mirror; refreshLive reads the authoritative state inside the edit queue.
+  window.addEventListener('wakeTimerNotificationChanged', listener);
+  let attached = true;
   const sub = CapApp.addListener('appStateChange', ({ isActive }) => {
-    if (isActive) listener();
+    if (attached && isActive) listener();
   });
   return () => {
+    attached = false;
+    window.removeEventListener('wakeTimerNotificationChanged', listener);
     void sub.then((handle) => handle.remove());
   };
 }

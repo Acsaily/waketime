@@ -81,7 +81,7 @@ const SAFE_SERIAL = /^[A-Za-z0-9_.:-]+$/;
 const SAFE_ACTIVITY = /^[A-Za-z][A-Za-z0-9_.]*\/\.?[A-Za-z][A-Za-z0-9_.]*$/;
 const SAFE_REMOTE_DUMP = /^\/data\/local\/tmp\/waketime-mumu-[a-z0-9-]+\.xml$/;
 const SAFE_RUN_AS_PATH =
-  /^(?:files\/waketime\/(?:data\.json|data\.prev\.json|data\.tmp\.json|backups\/data-\d{8}-\d{6}\.json)|files\/sleep-shots\/[A-Za-z0-9._-]+\.(?:jpg|png)|shared_prefs\/waketime_timer\.xml|cache\/exports\/[A-Za-z0-9._-]+\.(?:json|txt|pdf))$/;
+  /^(?:files\/waketime\/(?:data\.json|data\.prev\.json|data\.tmp\.json|backups\/(?:data-\d{8}-\d{6}|recovery-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})\.json)|files\/sleep-shots\/[A-Za-z0-9._-]+\.(?:jpg|png)|shared_prefs\/waketime_timer\.xml|cache\/exports\/[A-Za-z0-9._-]+\.(?:json|txt|pdf))$/;
 const SAFE_KEYEVENT = new Set([
   'BACK',
   'ENTER',
@@ -283,6 +283,13 @@ export function assertSafeAdbArgs(args, options = {}) {
   }
   if (command === 'install' && args.length === 3 && args[1] === '-r' && /\.apk$/i.test(args[2]))
     return;
+  if (
+    command === 'install' &&
+    args.length === 2 &&
+    options.authorizedFreshInstall === true &&
+    /\.apk$/i.test(args[1])
+  )
+    return;
   throw new MumuGuardError('UNSAFE_ADB', `adb command not allowlisted: ${command}`, { args });
 }
 
@@ -402,6 +409,7 @@ export function createMumuDevice(options) {
     evidenceDir = null,
     clock = Date.now,
     sleep = sleepMs,
+    authorizedFreshInstall = false,
   } = options;
 
   const adb = assertExistingFile(adbPath, 'adb');
@@ -454,6 +462,7 @@ export function createMumuDevice(options) {
     assertSafeAdbArgs(args, {
       packageName,
       allowInternalRm: optionsArg.allowInternalRm === true,
+      authorizedFreshInstall,
     });
     const full = ['-s', serial, ...args];
     const result = runProgram(adb, full, optionsArg.timeoutMs ?? 30_000);
@@ -695,6 +704,36 @@ export function createMumuDevice(options) {
     return { apk, output: output.trim() };
   }
 
+  /** Explicitly authorized clean installation, never an upgrade or overwrite. */
+  function installFresh(apkPath) {
+    if (!authorizedFreshInstall)
+      throw new MumuGuardError(
+        'INSTALL_AUTHORIZATION',
+        'fresh installation requires explicit test-instance authorization',
+      );
+    const apk = assertExistingFile(apkPath, 'APK');
+    if (!/\.apk$/i.test(apk)) throw new MumuGuardError('APK_EXTENSION', 'not an APK');
+    verifyIdentity();
+    const current = assertForeground(LAUNCHER_PACKAGES);
+    const existing = dumpsysPackage();
+    if (
+      existing.status !== 0 ||
+      !/Unable to find package|Unknown package/i.test(decodeText(existing.stdout))
+    )
+      throw new MumuGuardError(
+        'PACKAGE_EXISTS',
+        'target package existence is not definitively absent',
+      );
+    const result = runAdb(['install', apk], {
+      timeoutMs: 180_000,
+      note: 'explicit fresh isolated test install',
+    });
+    if (!/Success/i.test(decodeText(result.stdout)))
+      throw new MumuGuardError('INSTALL_FAILED', 'fresh install failed');
+    observeTransition(current, [packageName, ...LAUNCHER_PACKAGES]);
+    return result;
+  }
+
   function stageSyntheticFixture(filePath, optIn) {
     if (optIn !== 'synthetic') {
       throw new MumuGuardError('FIXTURE_OPT_IN', 'staging requires explicit synthetic-only opt-in');
@@ -748,6 +787,82 @@ export function createMumuDevice(options) {
     return destination;
   }
 
+  // Only the preview-specific proof may recognize an SDK 35 non-component
+  // NotificationShade. Never expose that recognition to generic shell/tap callers.
+  let previewAttempted = false;
+  async function previewNotificationLap({ execute, allowRawData, baseline } = {}) {
+    if (
+      previewAttempted ||
+      ownershipLost ||
+      ownedSurface ||
+      execute !== true ||
+      allowRawData !== 'synthetic' ||
+      !evidenceDir ||
+      !baseline ||
+      Number(instance) !== 2 ||
+      instanceName !== 'Android Device-2' ||
+      packageName !== 'com.personal.waketime.offline.cyclepreview'
+    ) {
+      throw new MumuGuardError('PREVIEW_BLOCKED', 'a fresh dedicated preview session is required');
+    }
+    previewAttempted = true;
+    const { prepareLap } = await import('./mumu-preview-lap.mjs');
+    const readOnly = {
+      verifyIdentity,
+      identity: () => identity,
+      assertForeground,
+      readFile,
+      readFileRaw,
+      dumpsysPackage,
+      logcat,
+      execOut,
+      shell(argv, opts) {
+        if (!['dumpsys', 'uiautomator', 'rm'].includes(argv[0]))
+          throw new MumuGuardError('PREVIEW_BLOCKED', 'read-only proof');
+        return shell(argv, opts);
+      },
+    };
+    const proof = prepareLap(readOnly, {
+      baseline,
+      evidenceDir: resolveEvidenceDir({ dir: evidenceDir }),
+      clock,
+      sleep,
+    });
+    try {
+      proof.beforeExpand();
+      verifyIdentity();
+      assertForeground();
+      runAdb(['shell', 'cmd', 'statusbar', 'expand-notifications']);
+      proof.acquire();
+      ownedSurface = SYSTEM_UI;
+      // point() verifies the same focused window and the marked control twice,
+      // rechecks device/record identity, then durably consumes the attempt.
+      const { x, y } = proof.point();
+      if (ownershipLost || ownedSurface !== SYSTEM_UI)
+        throw new MumuGuardError('PREVIEW_BLOCKED', 'lost shade ownership');
+      runAdb(['shell', 'input', 'tap', String(x), String(y)], {
+        note: 'single verified preview notification lap',
+      });
+      // Dismiss only this still-focused, owned shade. Never send Back if it
+      // auto-collapsed or if another surface took over. No fallback/retry.
+      if (proof.needsCollapse()) {
+        runAdb(['shell', 'input', 'keyevent', 'KEYCODE_BACK'], {
+          note: 'dismiss verified preview shade',
+        });
+      }
+      return proof.finish();
+    } catch (error) {
+      ownershipLost = true;
+      ownedSurface = null;
+      try {
+        proof.stopped();
+      } catch {
+        /* keep the original refusal */
+      }
+      throw error;
+    }
+  }
+
   function logcat(lines = 200) {
     const count = Math.max(1, Math.min(Number(lines) || 200, 500));
     return runAdb(['logcat', '-d', '-t', String(count)], {
@@ -778,7 +893,9 @@ export function createMumuDevice(options) {
     launchApp,
     forceStopApp,
     setNotificationShade,
+    previewNotificationLap,
     installUpgrade,
+    installFresh,
     stageSyntheticFixture,
     logcat,
   };

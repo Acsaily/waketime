@@ -1,4 +1,36 @@
-export type { Cycle, Segment, SleepMetrics, TimerSession } from './domain/model';
+export type {
+  Cycle,
+  Segment,
+  SleepMetrics,
+  TimerSession,
+  UnconfirmedInterval,
+  ReviewBoundary,
+  DayResolution,
+} from './domain/model';
+export {
+  changeActivity,
+  reconcileGlobalUnknown,
+  boundDetached,
+  observedCycle,
+  resumeCycle,
+  reviewCycle,
+  resumeProblem,
+  LIMIT_REACHED,
+  assignActivities,
+  overlapMessage,
+  type ActivityInput,
+} from './domain/activity';
+export { planReconstruction } from './domain/reconstruction';
+export { cutForNextDay, type NextDayConflict } from './domain/nextDay';
+export type { SleepBackfillInput } from './domain/reconstruction';
+export {
+  normalizeAttribution,
+  validUnknownIntervals,
+  unionWithin,
+  durationOf,
+  knownDuration,
+  type TimeSpan,
+} from './domain/attribution';
 export type { CycleTimes, CycleDerived, SleepInputError, TimerDisplay } from './domain/time';
 export {
   DAY_MS,
@@ -30,6 +62,7 @@ export {
   editSegment,
   mergeAdjacentSegments,
   summarizeCycle,
+  summarizeCycleWindow,
   sanitizeSegments,
 } from './domain/segments';
 export type { SegmentSnapshot, SplitInput } from './domain/splitSegments';

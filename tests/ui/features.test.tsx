@@ -5,6 +5,7 @@ import type { AppApi, LiveState } from '../../src/application/index';
 import { defaultData } from '../../src/application/index';
 import { Today } from '../../src/features/today/Today';
 import { SleepDialog } from '../../src/features/today/SleepDialog';
+import { SleepEntry } from '../../src/features/today/SleepEntry';
 import { Settings } from '../../src/features/settings/Settings';
 import { formatDateTime, toLocalInputValue } from '../../src/modules/time-tracking/index';
 import { cycle, H, segment, T } from '../fixtures';
@@ -61,6 +62,9 @@ function fakeApi() {
     lap: vi.fn(async () => next),
     setSegmentNote: vi.fn(async () => active),
     endSession: vi.fn(async () => active),
+    saveActivity: noop(),
+    resumeLocal: noop(),
+    reviewLocal: noop(),
     restartSession: vi.fn(async () => active),
     closeCycle: noop(),
     updateSleepMetrics: noop(),
@@ -68,6 +72,28 @@ function fakeApi() {
     clearAll: noop(),
     manageCategory: noop(),
     restore: noop(),
+    previewRestore: vi.fn(async () => ({
+      before: data,
+      candidate: data,
+      quickConfirmation: false,
+      asOfMs: T,
+    })),
+    commitRestore: noop(),
+    confirmAwake: vi.fn(async () => active),
+    previewReconstruction: vi.fn(async () => ({
+      before: data,
+      checkpoint: data,
+      candidate: data,
+      quickConfirmation: false,
+      asOfMs: T,
+      conflicts: [],
+      conflictDetails: [],
+      noteChoices: [],
+      expectedRevision: undefined,
+      nativeCandidate: undefined,
+    })),
+    commitReconstruction: noop(),
+    setDayResolution: noop(),
     updateSegment: vi.fn(async (): Promise<void> => undefined),
     mergeSegments: noop(),
     splitSegment: noop(),
@@ -143,6 +169,33 @@ describe('feature UI and application boundary', () => {
     expect(api.feedback).toHaveBeenLastCalledWith(api.data.settings, 'tick');
   });
 
+  it.each(['running', 'napping', 'paused'] as const)(
+    'uses native %s facts while waiting for a boundary read',
+    (mode) => {
+      const { api, active } = fakeApi();
+      active.lifecycle = 'active';
+      active.reviewBoundary = { limitAtMs: T + 2 * H, confirmations: [] };
+      api.data.cycles[0].reviewBoundary = active.reviewBoundary;
+      api.data.cycles[0].lifecycle = 'active';
+      if (mode === 'paused') {
+        active.status = 'ended';
+        active.segments = active.segments.slice(0, 1);
+      } else if (mode === 'napping') active.segments[1].category = 'sleep';
+      const { container } = render(<Today api={{ ...api, now: T + 2.5 * H }} />);
+      expect(screen.getByRole('region', { name: '计时状态' })).toHaveTextContent('待确认');
+      expect(screen.queryByRole('button', { name: '计次' })).toBeNull();
+      expect(container.querySelector('.stopwatch-value')).toHaveTextContent(
+        mode === 'running' ? '02:00:00' : '01:00:00',
+      );
+      expect(container.querySelector('.stopwatch-actions')).toHaveTextContent(
+        mode === 'paused' ? '未知 1h30m' : '未知 30m',
+      );
+      expect(container.querySelector('.sleep-card')).toHaveTextContent(
+        mode === 'napping' ? '补觉 1h' : '补觉 0m',
+      );
+    },
+  );
+
   it('nap controls and cycle confirmation dispatch only intended actions', async () => {
     const { api, active } = fakeApi();
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
@@ -195,8 +248,8 @@ describe('feature UI and application boundary', () => {
     const { api } = fakeApi();
     const pending = deferred<void>();
     api.startCycle.mockReturnValueOnce(pending.promise);
-    render(<Today api={{ ...api, live: null }} />);
-    fireEvent.click(screen.getByRole('button', { name: '录入昨晚的睡眠' }));
+    render(<SleepEntry api={{ ...api, live: null }} />);
+    fireEvent.click(screen.getByRole('button', { name: '记录睡眠' }));
     const dialog = screen.getByRole('dialog');
     fireEvent.click(within(dialog).getByRole('button', { name: '8h' }));
     fireEvent.change(within(dialog).getByPlaceholderText('睡得怎么样'), {
@@ -224,8 +277,8 @@ describe('feature UI and application boundary', () => {
 
   it('defaults the sleep box to the derived onset and keeps the quick path payload unchanged', async () => {
     const { api } = fakeApi();
-    render(<Today api={{ ...api, live: null }} />);
-    fireEvent.click(screen.getByRole('button', { name: '录入昨晚的睡眠' }));
+    render(<SleepEntry api={{ ...api, live: null }} />);
+    fireEvent.click(screen.getByRole('button', { name: '记录睡眠' }));
     const dialog = screen.getByRole('dialog');
     const wakeInput = within(dialog).getByLabelText('或者手动选起床时间') as HTMLInputElement;
     const sleepInput = within(dialog).getByLabelText(/入睡时间/) as HTMLInputElement;
@@ -249,8 +302,8 @@ describe('feature UI and application boundary', () => {
 
   it('submits a manually selected cross-midnight sleep onset with the derived duration', async () => {
     const { api } = fakeApi();
-    render(<Today api={{ ...api, live: null }} />);
-    fireEvent.click(screen.getByRole('button', { name: '录入昨晚的睡眠' }));
+    render(<SleepEntry api={{ ...api, live: null }} />);
+    fireEvent.click(screen.getByRole('button', { name: '记录睡眠' }));
     const dialog = screen.getByRole('dialog');
     const wakeInput = within(dialog).getByLabelText('或者手动选起床时间') as HTMLInputElement;
     const sleepInput = within(dialog).getByLabelText(/入睡时间/) as HTMLInputElement;
@@ -273,8 +326,8 @@ describe('feature UI and application boundary', () => {
 
   it('rejects invalid manual sleep times and restores duration mode with one click', async () => {
     const { api } = fakeApi();
-    render(<Today api={{ ...api, live: null }} />);
-    fireEvent.click(screen.getByRole('button', { name: '录入昨晚的睡眠' }));
+    render(<SleepEntry api={{ ...api, live: null }} />);
+    fireEvent.click(screen.getByRole('button', { name: '记录睡眠' }));
     const dialog = screen.getByRole('dialog');
     const wakeInput = within(dialog).getByLabelText('或者手动选起床时间') as HTMLInputElement;
     const sleepInput = within(dialog).getByLabelText(/入睡时间/) as HTMLInputElement;
@@ -339,8 +392,8 @@ describe('feature UI and application boundary', () => {
 
   it('rejects a manual sleep onset that overlaps the last recorded activity', async () => {
     const { api } = fakeApi();
-    render(<Today api={{ ...api, live: null }} />);
-    fireEvent.click(screen.getByRole('button', { name: '录入昨晚的睡眠' }));
+    render(<SleepEntry api={{ ...api, live: null }} />);
+    fireEvent.click(screen.getByRole('button', { name: '记录睡眠' }));
     const dialog = screen.getByRole('dialog');
     const wakeInput = within(dialog).getByLabelText('或者手动选起床时间') as HTMLInputElement;
     const sleepInput = within(dialog).getByLabelText(/入睡时间/) as HTMLInputElement;

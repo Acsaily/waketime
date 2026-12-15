@@ -16,7 +16,7 @@ const b = { ...defaultData(), cycles: [cycle([], 'b')] };
 const textA = JSON.stringify(a),
   textB = JSON.stringify(b);
 const broken = '{"cycles":';
-const future = JSON.stringify({ ...a, schemaVersion: 4 });
+const future = JSON.stringify({ ...a, schemaVersion: 5 });
 
 function disk(seed: Record<string, string> = {}) {
   const values = new Map(Object.entries(seed));
@@ -72,6 +72,13 @@ async function settleBackups() {
 const ids = (text: string | undefined) => JSON.parse(text!).cycles.map((c: { id: string }) => c.id);
 
 describe('native safe-write policy on injected files', () => {
+  it('rejects a valid but stale read-back for a recovery write', async () => {
+    const d = disk({ [primary]: textA });
+    d.onWrite(async (path, content) => (path === primary ? textA : content));
+    const store = d.open();
+    await expect(store.save(b)).rejects.toThrow('校验');
+    expect(d.values.get(primary)).toBe(textA);
+  });
   it('defaults only on missing main and keeps a legal empty main over nonempty backup', async () => {
     expect((await disk().open().load()).data.cycles).toEqual([]);
     const d = disk({ [primary]: JSON.stringify(defaultData()), [previous]: textA });
@@ -254,10 +261,10 @@ describe('native safe-write policy on injected files', () => {
     expect(ids(backups.at(-1)![1])).toEqual(['b']);
   });
 
-  it('known baseline limitation: legal stale readback is accepted, not guaranteed byte-equal', async () => {
+  it('legal stale readback rejects and retains both old data and candidate', async () => {
     const d = disk({ [primary]: textA });
     d.onWrite(async (path, content) => (path === primary ? textA : content));
-    await d.open().save(b);
+    await expect(d.open().save(b)).rejects.toThrow('校验');
     await settleBackups();
     expect(ids(d.values.get(primary))).toEqual(['a']);
     expect(ids(d.values.get(temporary))).toEqual(['b']);

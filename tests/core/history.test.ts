@@ -124,7 +124,7 @@ describe('月聚合', () => {
 
   it('记录天数、平均睡眠与未来日期正确', () => {
     expect(view.recordedDays).toBe(3);
-    expect(view.avgSleepMs).toBe((7 * H + 7.5 * H + 7 * H) / 3);
+    expect(view.avgSleepMs).toBeNull(); // all three fixtures have no factual close boundary
     expect(view.cells.find((c) => c?.dateKey === '2026-10-26')?.future).toBe(true);
     expect(view.cells.find((c) => c?.dateKey === '2026-10-24')?.future).toBe(false);
   });
@@ -134,6 +134,41 @@ describe('月聚合', () => {
     expect(day).toBeTruthy();
     const totals = summarizeDay(day!, local(2026, 10, 25, 12));
     expect(totals.totalSleepMs).toBe(7 * H);
+  });
+});
+
+describe('independent metric eligibility', () => {
+  it('keeps valid main sleep and time samples, but excludes invalid or unresolved total samples', () => {
+    const valid = cycle('valid', local(2026, 11, 8, 0), local(2026, 11, 8, 8));
+    const invalid = cycle('invalid', local(2026, 11, 9, 7, 59), local(2026, 11, 9, 8));
+    const now = local(2026, 11, 10, 12);
+    const days = buildDayMetrics(
+      [
+        { ...valid, closedAtMs: valid.wakeAtMs + H },
+        { ...invalid, closedAtMs: invalid.wakeAtMs + H },
+      ],
+      now,
+      { dayResolutions: [{ dateKey: '2026-11-08', disposition: 'unknown' }] },
+    );
+    expect(days.get('2026-11-08')).toMatchObject({
+      completeSleep: false,
+      completeAwake: false,
+      validTimes: true,
+    });
+    expect(days.get('2026-11-09')).toMatchObject({ validTimes: false, driftMs: null });
+    const view = buildMonthView(days, 2026, 10, now);
+    expect(view).toMatchObject({
+      avgSleepMs: null,
+      sleepSamples: 0,
+      timeSamples: 1,
+      avgBedMinutes: 1440,
+    });
+    expect(weekStats(buildWeeks(days).at(-1)!)).toMatchObject({
+      avgBedMinutes: null,
+      avgWakeMinutes: null,
+      spreadMinutes: null,
+      timeSamples: 0,
+    });
   });
 });
 

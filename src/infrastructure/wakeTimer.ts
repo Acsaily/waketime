@@ -19,6 +19,10 @@ export const timerPort: TimerPort = {
   endNap: () => WakeTimer.endNap(),
   endSession: () => WakeTimer.endSession(),
   closeCycle: () => WakeTimer.closeCycle(),
+  confirmAwake: (options) => WakeTimer.confirmAwake!(options),
+  replaceStateIfUnchanged: (options) => WakeTimer.replaceStateIfUnchanged!(options),
+  finishMaintenance: (options) => WakeTimer.finishMaintenance!(options),
+  captureBackupState: () => WakeTimer.captureBackupState!(),
 };
 export const devicePort: DevicePort = {
   setNotificationsEnabled: (options) => WakeTimer.setNotificationsEnabled(options),

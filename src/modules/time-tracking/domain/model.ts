@@ -1,6 +1,30 @@
 import type { CategoryId } from '../../classification/index';
 
+export interface UnconfirmedInterval {
+  id: string;
+  startAtMs: number;
+  endAtMs: number | null;
+  reason: 'missed-recording' | 'migration-gap' | 'clock-uncertain';
+  cycleId: string | null;
+}
+
+export interface ReviewBoundary {
+  limitAtMs: number;
+  blockedAtMs?: number;
+  blockedDuringNap?: boolean;
+  confirmations: { startAtMs: number; endAtMs: number; resumeAtMs: number }[];
+}
+
+export interface DayResolution {
+  dateKey: string;
+  disposition: 'deferred' | 'unknown';
+}
+
 export interface Segment {
+  /** Only user-entered, bounded activity can be returned to unknown. */
+  backfilled?: boolean;
+  origin?: 'legacy' | 'explicit' | 'inferred' | 'system-gap';
+  confirmation?: 'legacy' | 'confirmed' | 'inferred';
   /** 旧备份缺省时按未分类读取，不根据备注猜测。 */
   category?: CategoryId;
   id: string;
@@ -28,6 +52,12 @@ export interface SleepMetrics {
 }
 
 export interface Cycle {
+  /** Detached running segment with zero observed duration; never contributes time. */
+  detachedIntent?: Segment;
+  /** Missing in legacy records; closedAtMs continues to denote a factual boundary. */
+  lifecycle?: 'active' | 'needs-review' | 'closed';
+  unknownIntervals?: UnconfirmedInterval[];
+  reviewBoundary?: ReviewBoundary;
   id: string;
   timeZone: string;
   sleepAtMs: number;

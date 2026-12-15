@@ -1,17 +1,21 @@
 import { useMemo, useRef, useState, type TouchEvent } from 'react';
 import type { AppApi } from '../../application/index';
 import type { Cycle, Segment } from '../../modules/time-tracking/index';
+import { ActivityDialog, type ActivityDraft } from '../../shared/ui/ActivityDialog';
 import { SegmentEditor } from '../../shared/ui/SegmentEditor';
 import { HistoryWeekPanel } from './HistoryWeekPanel';
 import { HistoryMonthPanel } from './HistoryMonthPanel';
 import { Sheet } from '../../shared/ui/Sheet';
+import { ReconstructionDialog } from '../../shared/ui/ReconstructionDialog';
 import {
   buildDayMetrics,
+  dateKeyOfMs,
+  buildDailyRecords,
+  msOfDateKey,
   buildMonthView,
   buildWeeks,
   monthsWithRecords,
   weekStats,
-  type DayMetric,
   type MonthView,
 } from '../../modules/analytics/index';
 
@@ -32,6 +36,9 @@ export function History({ api }: { api: AppApi }) {
         live?.cycleId === c.id && live.status !== 'idle'
           ? {
               ...c,
+              lifecycle: live.lifecycle ?? c.lifecycle,
+              unknownIntervals: live.unknownIntervals ?? c.unknownIntervals,
+              reviewBoundary: live.reviewBoundary ?? c.reviewBoundary,
               session: {
                 id: live.sessionId,
                 status: live.status,
@@ -44,46 +51,63 @@ export function History({ api }: { api: AppApi }) {
     [data.cycles, live],
   );
 
-  const days = useMemo(() => buildDayMetrics(cycles, nowMinute), [cycles, nowMinute]);
+  const days = useMemo(() => buildDayMetrics(cycles, nowMinute, data), [cycles, nowMinute, data]);
   const weeks = useMemo(() => buildWeeks(days), [days]);
   const months = useMemo(() => monthsWithRecords(days), [days]);
 
-  const latestDay = useMemo(() => {
-    let best: DayMetric | null = null;
-    for (const day of days.values()) {
-      if (!best || day.dateMs > best.dateMs) best = day;
-    }
-    return best;
-  }, [days]);
-
-  const [panel, setPanel] = useState<Panel>('week');
+  const [activity, setActivity] = useState<ActivityDraft | null>(null);
+  const [panel, setPanel] = useState<Panel>(() => (cycles.length ? 'week' : 'days'));
   const [slide, setSlide] = useState<'left' | 'right'>('right');
   const [weekKey, setWeekKey] = useState<string | null>(null);
   const [monthSel, setMonthSel] = useState<{ year: number; month: number } | null>(null);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [sheetOpen, setSheetOpen] = useState(false);
+  const [backfillDate, setBackfillDate] = useState<number | null>(null);
+  const [dayError, setDayError] = useState('');
   const [sheetYear, setSheetYear] = useState(() => new Date(now).getFullYear());
-  const [editor, setEditor] = useState<{ cycleId: string; segment: Segment } | null>(null);
+  const [editor, setEditor] = useState<{ cycleId: string | null; segment: Segment } | null>(null);
 
   const activeWeek = weeks.find((week) => week.key === weekKey) ?? weeks[weeks.length - 1] ?? null;
   const activeStats = activeWeek ? weekStats(activeWeek) : null;
   const activeIndex = activeWeek ? weeks.findIndex((week) => week.key === activeWeek.key) : -1;
   const previousStats = activeIndex > 0 ? weekStats(weeks[activeIndex - 1]) : null;
 
-  const fallbackMonth = latestDay ? monthOfDate(latestDay.dateMs) : monthOfDate(nowMinute);
+  const fallbackMonth = monthOfDate(nowMinute);
   const activeMonth = monthSel ?? fallbackMonth;
   const monthView: MonthView = useMemo(
     () => buildMonthView(days, activeMonth.year, activeMonth.month, nowMinute),
     [days, activeMonth.year, activeMonth.month, nowMinute],
   );
-  const defaultSelectedKey = monthView.recorded.length
-    ? monthView.recorded[monthView.recorded.length - 1].dateKey
-    : (monthView.cells.find((cell) => cell !== null)?.dateKey ?? null);
+  const monthRecords = useMemo(
+    () =>
+      buildDailyRecords(
+        cycles,
+        data.unknownIntervals ?? [],
+        data.dayResolutions ?? [],
+        {
+          startDate: monthView.cells.find((cell) => cell !== null)!.dateKey,
+          endDate: monthView.cells.filter((cell) => cell !== null).at(-1)!.dateKey,
+        },
+        nowMinute,
+        data.activities,
+      ),
+    [cycles, data, monthView, nowMinute],
+  );
+  const defaultSelectedKey =
+    monthRecords.find((r) => r.dateKey === dateKeyOfMs(nowMinute))?.dateKey ??
+    (monthView.recorded.length
+      ? monthView.recorded[monthView.recorded.length - 1].dateKey
+      : (monthRecords.find(
+          (r) => r.status === 'today-entry' || r.status === 'partial' || r.status === 'missing',
+        )?.dateKey ??
+        monthRecords[0]?.dateKey ??
+        null));
   const effectiveSelectedKey =
     selectedKey && monthView.cells.some((cell) => cell?.dateKey === selectedKey)
       ? selectedKey
       : defaultSelectedKey;
 
+  const selectedRecord = monthRecords.find((r) => r.dateKey === effectiveSelectedKey);
   const editingCycle = editor ? cycles.find((c) => c.id === editor.cycleId) : undefined;
   const touchStart = useRef<{ x: number; y: number } | null>(null);
 
@@ -126,22 +150,6 @@ export function History({ api }: { api: AppApi }) {
     setSelectedKey(null);
     setSheetOpen(false);
   };
-
-  if (cycles.length === 0) {
-    return (
-      <div className="page">
-        <div className="hero-card empty">
-          <div className="hero-title">还没有历史记录</div>
-          <p className="hint">在「今日」里录入第一次睡眠后，这里会按周期存档。</p>
-        </div>
-        {error ? (
-          <p className="error" role="alert">
-            {error}
-          </p>
-        ) : null}
-      </div>
-    );
-  }
 
   return (
     <div className="page history-page" onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
@@ -209,29 +217,112 @@ export function History({ api }: { api: AppApi }) {
             </div>
           )
         ) : (
-          <HistoryMonthPanel
-            view={monthView}
-            selectedKey={effectiveSelectedKey}
-            categories={data.settings.categories}
-            nowMs={nowMinute}
-            onSelectDay={setSelectedKey}
-            onOpenPicker={openPicker}
-            onEdit={(cycleId, segment) => setEditor({ cycleId, segment })}
-          />
+          <>
+            <HistoryMonthPanel
+              view={monthView}
+              records={monthRecords}
+              selectedKey={effectiveSelectedKey}
+              categories={data.settings.categories}
+              nowMs={now}
+              data={{ ...data, cycles }}
+              onActivity={setActivity}
+              onSelectDay={setSelectedKey}
+              onOpenPicker={openPicker}
+              onEdit={(cycleId, segment) => setEditor({ cycleId, segment })}
+            />
+            {selectedRecord && selectedRecord.status !== 'future' && (
+              <section className="section">
+                <p className="hint">
+                  {selectedRecord.disposition
+                    ? selectedRecord.disposition === 'deferred'
+                      ? '已标记暂不补录'
+                      : '已标记无法确认'
+                    : selectedRecord.unknownMs > 0
+                      ? '点待确认时段补记活动。'
+                      : selectedRecord.cycles.length
+                        ? '已有主睡眠，可另补其他睡眠。'
+                        : '没有本日起床记录，也可以先补记活动。'}
+                </p>
+                <button
+                  className="btn block"
+                  onClick={() =>
+                    setBackfillDate(msOfDateKey(selectedRecord.dateKey) + 8 * 3_600_000)
+                  }
+                >
+                  补录主睡眠或补觉
+                </button>
+                {(selectedRecord.status === 'missing' || selectedRecord.status === 'partial') && (
+                  <button
+                    className="btn ghost block"
+                    onClick={() =>
+                      void api
+                        .setDayResolution(
+                          selectedRecord.dateKey,
+                          selectedRecord.disposition ? null : 'deferred',
+                        )
+                        .catch((e) => setDayError(String(e)))
+                    }
+                  >
+                    {selectedRecord.disposition ? '取消缺失标记' : '暂不补录'}
+                  </button>
+                )}
+                {(selectedRecord.status === 'missing' || selectedRecord.status === 'partial') &&
+                  !selectedRecord.disposition && (
+                    <button
+                      className="btn ghost block"
+                      onClick={() =>
+                        void api
+                          .setDayResolution(selectedRecord.dateKey, 'unknown')
+                          .catch((e) => setDayError(String(e)))
+                      }
+                    >
+                      无法确认
+                    </button>
+                  )}
+                {dayError && <p role="alert">{dayError}</p>}
+              </section>
+            )}
+            {backfillDate !== null && (
+              <ReconstructionDialog
+                api={api}
+                initialDate={backfillDate}
+                onClose={() => setBackfillDate(null)}
+              />
+            )}
+          </>
         )}
       </div>
 
       <div data-no-swipe>
-        {editor && editingCycle ? (
+        {activity && (
+          <ActivityDialog api={api} draft={activity} onClose={() => setActivity(null)} />
+        )}
+        {editor && (editor.cycleId === null || editingCycle) ? (
           <SegmentEditor
             key={`${editor.cycleId}:${editor.segment.id}`}
             segment={editor.segment}
-            segments={editingCycle.session?.segments ?? []}
-            now={editingCycle.closedAtMs ?? now}
+            onCorrect={
+              editor.segment.backfilled
+                ? () => {
+                    setActivity({ ...editor.segment, segment: editor.segment });
+                    setEditor(null);
+                  }
+                : undefined
+            }
+            segments={
+              editor.cycleId === null
+                ? (data.activities ?? [])
+                : (editingCycle?.session?.segments ?? [])
+            }
+            now={editingCycle?.closedAtMs ?? now}
             quickNotes={data.settings.quickNotes}
             onClose={() => setEditor(null)}
             onSplit={(input) => api.splitSegment(editor.cycleId, editor.segment.id, input)}
-            categories={data.settings.categories}
+            categories={
+              editor.cycleId === null
+                ? data.settings.categories.filter((c) => c.id !== 'sleep')
+                : data.settings.categories
+            }
             onSave={(patch) => api.updateSegment(editor.cycleId, editor.segment.id, patch)}
             onMerge={(firstId, secondId, category) =>
               api.mergeSegments(editor.cycleId, firstId, secondId, category)

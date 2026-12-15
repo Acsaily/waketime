@@ -393,7 +393,7 @@ export function CategoryManager({ api }: { api: AppApi }) {
         ))}
       </div>
       <p className="tiny">
-        未分类用于兜底，补觉用于睡眠计算，睡前时间由系统在开启第二天时标记；这三个系统标签不能当小标签。有大类的小标签被删除后仍保留原来的大类，历史显示不会丢。
+        未分类用于兜底，补觉用于睡眠计算，睡前时间由系统在记录睡眠时标记；这三个系统标签不能当小标签。有大类的小标签被删除后仍保留原来的大类，历史显示不会丢。
       </p>
       {archived.length ? (
         <details className="archived-categories">

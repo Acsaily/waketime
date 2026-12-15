@@ -8,6 +8,7 @@ import {
 } from '../../application/index';
 import { summarizeCycle, formatHuman, formatClock } from '../../modules/time-tracking/index';
 import { CycleSummary } from './CycleSummary';
+import { coverageOf } from '../../modules/analytics/index';
 
 const shortcuts: { preset: PeriodPreset; label: string }[] = [
   { preset: 'this-week', label: '本周' },
@@ -35,7 +36,7 @@ export function ExportPanel({
   let preview: ReturnType<typeof previewPeriod> | undefined;
   let invalid = '';
   try {
-    preview = previewPeriod(api.data.cycles, range, api.now);
+    preview = previewPeriod(api.data.cycles, range, api.now, api.data);
   } catch (e) {
     invalid = e instanceof Error ? e.message : String(e);
   }
@@ -43,6 +44,9 @@ export function ExportPanel({
   const choices = sameDay ? (preview?.cycles ?? []) : [];
   const selected = choices.length === 1 ? choices[0] : choices.find((c) => c.id === selectedId);
   const totals = selected ? summarizeCycle(selected, api.now) : null;
+  const completeness = selected
+    ? coverageOf(selected, api.now).completeness
+    : preview?.completeness;
   const recordedDays = selected ? 1 : (preview?.recordedDays ?? 0);
   const count = selected ? 1 : (preview?.cycles.length ?? 0);
   const openCycles = selected ? Number(selected.closedAtMs === null) : (preview?.openCycles ?? 0);
@@ -51,7 +55,7 @@ export function ExportPanel({
     setSelectedId('');
     onChange();
   };
-  const disabled = busy || !count;
+  const disabled = busy || !preview?.hasInformation;
   return (
     <section className="section period-export" aria-label="导出与备份">
       <div className="section-head">
@@ -126,6 +130,11 @@ export function ExportPanel({
             </strong>
           ) : null}
         </div>
+        {Boolean(preview?.activities.length) && (
+          <p className="hint">
+            另有 {preview?.activities.length} 段独立活动，按开始日随范围导出，不计入周期统计。
+          </p>
+        )}
         <div id="period-range-feedback">
           {invalid ? (
             <p className="error" role="alert">
@@ -133,7 +142,9 @@ export function ExportPanel({
             </p>
           ) : !count ? (
             <p className="hint" role="status">
-              所选日期范围内没有记录
+              {preview?.hasInformation
+                ? `${preview.missingDays} 天待补录或部分记录，可导出缺失报告`
+                : '所选日期范围内没有记录'}
             </p>
           ) : null}
         </div>
@@ -156,6 +167,17 @@ export function ExportPanel({
                 className="export-summary"
               />
             ) : null}
+            {(totals?.unknownMs ?? preview.unknownMs) > 0 && (
+              <p className="tiny">
+                待确认 {formatHuman(totals?.unknownMs ?? preview.unknownMs)} · 归属完整度{' '}
+                {completeness == null ? '—' : `${Math.round(completeness * 100)}%`}
+              </p>
+            )}
+            {!selected && (
+              <p className="tiny">
+                {preview.missingDays} 天待补录或部分记录；总睡眠有效样本 {preview.sleepSamples} 个。
+              </p>
+            )}
             {openCycles ? (
               <p className="tiny">{openCycles} 个周期尚未结束，按当前已记录内容统计。</p>
             ) : null}
@@ -170,7 +192,7 @@ export function ExportPanel({
             disabled={disabled}
             onClick={() =>
               onExport(() =>
-                selected
+                selected && !(choices.length === 1 && preview?.activities.length)
                   ? api.exportRecords(kind, selected.id, api.now)
                   : api.exportPeriod(kind, range, api.now),
               )

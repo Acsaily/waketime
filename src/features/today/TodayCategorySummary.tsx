@@ -14,7 +14,7 @@ export function TodayCategorySummary({
   totals,
   categories,
 }: {
-  totals: Totals;
+  totals: Pick<Totals, 'categoryMs'>;
   categories: CategoryDefinition[];
 }) {
   const [drillId, setDrillId] = useState<string | null>(null);
@@ -43,7 +43,7 @@ export function TodayCategorySummary({
       }
       role={parent ? 'button' : undefined}
       tabIndex={parent ? 0 : undefined}
-      aria-label={parent ? `${parent.name}的细分时间，点任意处返回大类汇总` : '本周期分类汇总'}
+      aria-label={parent ? `${parent.name}的细分时间，点任意处返回大类汇总` : '今日分类汇总'}
     >
       {parent ? <div className="summary-crumb">‹ {parent.name} · 点任意处返回</div> : null}
       {rows.map((row) => {

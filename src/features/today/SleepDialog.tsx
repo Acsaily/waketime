@@ -1,5 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Sheet } from '../../shared/ui/Sheet';
+import type { NextDayReview } from '../../application/index';
+import { categoryName, type CategoryDefinition } from '../../modules/classification/index';
 import {
   formatClock,
   formatDateTime,
@@ -44,10 +46,12 @@ export function SleepDialog({
   initialWake,
   initialDurationMs,
   earliestSleepAtMs = null,
+  categories,
 }: {
   open: boolean;
   onClose: () => void;
-  onSave: (value: SleepFormValue) => void | Promise<void>;
+  onSave: (value: SleepFormValue, approved?: NextDayReview) => void | Promise<void | NextDayReview>;
+  categories?: CategoryDefinition[];
   initialWake: number;
   /** 默认睡眠时长：开启第二天时沿用上一次，少改一个数 */
   initialDurationMs?: number;
@@ -63,6 +67,7 @@ export function SleepDialog({
   const [screenshot, setScreenshot] = useState<File | null>(null);
   const [preview, setPreview] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [review, setReview] = useState<NextDayReview | null>(null);
   const [busy, setBusy] = useState(false);
   const locked = useRef(false);
 
@@ -79,6 +84,7 @@ export function SleepDialog({
       setScreenshot(null);
       setPreview(null);
       setError(null);
+      setReview(null);
     }
   }, [open, initialWake, initialDurationMs]);
 
@@ -161,7 +167,7 @@ export function SleepDialog({
     setError(null);
   };
 
-  const submit = async () => {
+  const submit = async (approved?: NextDayReview) => {
     if (locked.current) return;
     setError(null);
     if (!Number.isFinite(wakeAtMs)) {
@@ -186,14 +192,17 @@ export function SleepDialog({
     locked.current = true;
     setBusy(true);
     try {
-      await onSave({
+      const value = {
         wakeAtMs,
         ...(manual ? { sleepAtMs: manualSleepAtMs } : {}),
         sleepDurationMs: manual ? wakeAtMs - manualSleepAtMs : durationMs,
         score: score.trim() === '' ? null : Number(score),
         note: note.trim() === '' ? null : note.trim(),
         screenshot,
-      });
+      };
+      const nextReview = await (approved ? onSave(value, approved) : onSave(value));
+      setReview(nextReview ?? null);
+      if (approved && nextReview) setError('计时记录已更新，请核对下面的记录。');
     } catch (e) {
       setError(
         '保存失败：' + (e instanceof Error ? e.message : String(e)) + '。输入已保留，请重试。',
@@ -207,8 +216,8 @@ export function SleepDialog({
   const shownError = error ?? sleepConflict;
 
   return (
-    <Sheet open={open} title="记一下昨晚的睡眠" busy={busy} onClose={onClose}>
-      <fieldset className="editor-fields" disabled={busy}>
+    <Sheet open={open} title="记录睡眠" busy={busy} onClose={onClose}>
+      <fieldset className="editor-fields" disabled={busy || !!review} hidden={!!review}>
         <button
           className="btn primary block"
           style={{ marginBottom: 12 }}
@@ -255,7 +264,7 @@ export function SleepDialog({
           </div>
         ) : (
           <div className="field">
-            <span>昨晚睡了多久</span>
+            <span>睡了多久</span>
             <div className="duration-row">
               <input
                 inputMode="numeric"
@@ -298,8 +307,8 @@ export function SleepDialog({
           </p>
         ) : !manual && Number.isFinite(autoSleepAtMs) ? (
           <p className="hint">
-            推算：昨晚 <b>{formatClock(autoSleepAtMs)}</b> 睡着 → 今早{' '}
-            <b>{formatClock(wakeAtMs)}</b> 醒来（睡了 {formatHuman(durationMs)}）
+            推算：<b>{formatDateTime(autoSleepAtMs)}</b> 入睡 → <b>{formatDateTime(wakeAtMs)}</b>{' '}
+            起床（睡了 {formatHuman(durationMs)}）
           </p>
         ) : null}
 
@@ -338,12 +347,52 @@ export function SleepDialog({
           {shownError}
         </p>
       ) : null}
+      {review ? (
+        <>
+          <h3>有记录与这次睡眠重叠</h3>
+          <p className="hint">
+            {formatDateTime(review.sleepAtMs)} 入睡 → {formatDateTime(review.wakeAtMs)} 起床
+          </p>
+          <ul>
+            {review.conflicts.map((fact) => (
+              <li key={fact.id}>
+                {formatDateTime(fact.startAtMs)} –{' '}
+                {fact.endAtMs ? formatDateTime(fact.endAtMs) : '计时尚未结束'} ·{' '}
+                {categoryName(fact.category, categories)}
+                {fact.note ? <div>{fact.note}</div> : null}
+              </li>
+            ))}
+          </ul>
+          <p className="hint">
+            按睡眠保存会用主睡眠覆盖重叠时间，并保留两侧已有记录。
+            {review.conflicts.some((fact) => fact.category === 'sleep' && !fact.endAtMs)
+              ? '仍在进行的补觉会随本次起床结束。'
+              : ''}
+            原记录会存入本机恢复检查点。
+          </p>
+        </>
+      ) : null}
       <div className="sheet-actions">
-        <button className="btn ghost" disabled={busy} onClick={onClose}>
-          取消
+        <button
+          className="btn ghost"
+          disabled={busy}
+          onClick={
+            review
+              ? () => {
+                  setReview(null);
+                  setError(null);
+                }
+              : onClose
+          }
+        >
+          {review ? '返回修改' : '取消'}
         </button>
-        <button className="btn primary" disabled={busy} onClick={() => void submit()}>
-          {busy ? '正在保存…' : '保存并开始计时'}
+        <button
+          className="btn primary"
+          disabled={busy}
+          onClick={() => void submit(review ?? undefined)}
+        >
+          {busy ? '正在保存…' : review ? '按睡眠保存' : '保存并开始计时'}
         </button>
       </div>
     </Sheet>

@@ -49,6 +49,7 @@ import {
 
 const expected: ReturnType<typeof summarizeCycle>[] = [
   {
+    unknownMs: 0,
     mainSleepMs: 8 * H,
     napMs: H,
     totalSleepMs: 9 * H,
@@ -59,6 +60,7 @@ const expected: ReturnType<typeof summarizeCycle>[] = [
     categoryMs: { work: 2 * H, 'cat-study': H, daily: H, unclassified: 3 * H },
   },
   {
+    unknownMs: 0,
     mainSleepMs: 3 * H,
     napMs: 0,
     totalSleepMs: 3 * H,
@@ -69,6 +71,7 @@ const expected: ReturnType<typeof summarizeCycle>[] = [
     categoryMs: { 'cat-old': 2 * H, unclassified: 0 },
   },
   {
+    unknownMs: 0,
     mainSleepMs: 8 * H,
     napMs: 0,
     totalSleepMs: 8 * H,
@@ -79,6 +82,7 @@ const expected: ReturnType<typeof summarizeCycle>[] = [
     categoryMs: { 'pre-sleep': H, unclassified: 0 },
   },
   {
+    unknownMs: 0,
     mainSleepMs: 8 * H,
     napMs: H,
     totalSleepMs: 9 * H,
@@ -121,6 +125,7 @@ describe('黄金查询（独立毫秒预期）', () => {
     expect(d.targetAtMs).toBe(T + 88 * H);
     expect(d.awakeBudgetMs).toBe(16 * H);
     expect(summarizeCycle({ ...d, session: null }, N)).toEqual({
+      unknownMs: 0,
       mainSleepMs: 8 * H,
       napMs: 0,
       totalSleepMs: 8 * H,
@@ -167,7 +172,11 @@ describe('黄金查询（独立毫秒预期）', () => {
       null,
       null,
     ]);
-    expect(weekStats(weeks[0])).toMatchObject({ recordedDays: 3, avgSleepMs: (29 * H) / 3 });
+    expect(weekStats(weeks[0])).toMatchObject({
+      recordedDays: 3,
+      sleepSamples: 2,
+      avgSleepMs: 10 * H,
+    });
     const month = buildMonthView(days, 2026, 10, now);
     expect(month.cells.slice(0, 6)).toEqual(Array(6).fill(null));
     expect(month.cells).toHaveLength(42);
@@ -304,7 +313,8 @@ describe('黄金查询（独立毫秒预期）', () => {
       totalOverrunMs: 23 * H,
       overrunStreak: 1,
       shrinkStreak: 0,
-      avgSleepMs: (29 * H) / 4,
+      avgSleepMs: (20 * H) / 3,
+      sleepSamples: 3,
     });
     expect(trendWindow(data.cycles, 4, now).map((x) => x?.id ?? null)).toEqual([
       data.cycles[1].id,
@@ -628,7 +638,7 @@ describe('迁移、恢复与导出黄金契约', () => {
     const cycles = data.cycles;
     const raw = JSON.parse(buildBackupJson(cycles, data.settings));
     expect(raw).toMatchObject({
-      schemaVersion: 3,
+      schemaVersion: 4,
       appVersion: '0.9.0',
       exportedAtMs: now,
       cycles,
@@ -638,6 +648,16 @@ describe('迁移、恢复与导出黄金契约', () => {
       expected.map((summary, i) => ({
         cycleId: cycles[i].id,
         ...summary,
+        knownMs: summary.totalSleepMs + summary.awakeMs,
+        completeness: 1,
+        complete: i !== 3,
+        mainSleepSource: ['manual', 'ocr', 'backfill', 'manual'][i],
+        attribution: {
+          legacyMs: [7, 2, 1, 5][i] * H,
+          inferredMs: i === 0 ? H : 0,
+          explicitMs: 0,
+          systemGapMs: 0,
+        },
         categorySummaries: Object.entries(summary.categoryMs).map(([id, durationMs]) => {
           const c = cats.find((c) => c.id === id)!;
           return {

@@ -1,12 +1,11 @@
 import { useMemo, useRef, useState, type TouchEvent } from 'react';
 import type { AppApi } from '../../application/index';
-import type { Cycle, Segment } from '../../modules/time-tracking/index';
+import type { Cycle } from '../../modules/time-tracking/index';
 import type { CategoryId } from '../../modules/classification/index';
-import { categoryOf } from '../../modules/time-tracking/index';
-import { PRE_SLEEP_CATEGORY } from '../../modules/classification/index';
+import { SegmentSummary } from '../../shared/ui/SegmentRange';
 import {
-  buildCategoryDayTotals,
-  buildCategoryPeriod,
+  buildCalendarDayTotals,
+  buildCategoryPeriodFromTotals,
   canNextPeriod,
   canPrevPeriod,
   categoryEntries,
@@ -16,9 +15,13 @@ import {
   type StatsMode,
   type StatsView,
 } from '../../modules/analytics/index';
-import { buildDayMetrics, formatDateShort } from '../../modules/analytics/index';
-import { formatClock, formatHuman } from '../../modules/time-tracking/index';
-import { CategoryStatsPanel, type PendingSegmentRow } from './CategoryStatsPanel';
+import {
+  pendingForPeriod,
+  type PendingSegmentRow,
+  msOfDateKey,
+  startOfLocalDayMs,
+} from '../../modules/analytics/index';
+import { CategoryStatsPanel } from './CategoryStatsPanel';
 import { CategoryManager } from './CategoryManager';
 import { SegmentEditor } from '../../shared/ui/SegmentEditor';
 import { CategoryPicker } from '../../shared/ui/CategoryPicker';
@@ -34,18 +37,23 @@ const MODES: Array<{ key: StatsMode; label: string }> = [
 
 export function Stats({ api }: { api: AppApi }) {
   const { data, now, live, error } = api;
-  const nowMinute = Math.floor(now / 60_000) * 60_000;
+  const timeline =
+    live?.clockAnomaly && live.effectiveAtMs !== undefined && live.observedAtMs !== undefined
+      ? live.effectiveAtMs + Math.max(0, now - live.observedAtMs)
+      : now;
+  const nowMinute = Math.floor(timeline / 60_000) * 60_000;
   const [panel, setPanel] = useState<Panel>('stats');
   const [slide, setSlide] = useState<'left' | 'right'>('right');
   const [mode, setMode] = useState<StatsMode>('week');
-  const [anchor, setAnchor] = useState(() => Date.now());
+  const [selectedAnchor, setAnchor] = useState<number | null>(null);
+  const anchor = selectedAnchor ?? startOfLocalDayMs(now);
   const [view, setView] = useState<StatsView>('total');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [level, setLevel] = useState<StatsLevel>('parent');
   const [drillParentId, setDrillParentId] = useState<string | null>(null);
   const [allocating, setAllocating] = useState<PendingSegmentRow | null>(null);
   const [allocateTarget, setAllocateTarget] = useState<CategoryId | null>(null);
-  const [editor, setEditor] = useState<{ cycleId: string; segment: Segment } | null>(null);
+  const [editor, setEditor] = useState<PendingSegmentRow | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const touchStart = useRef<{ x: number; y: number } | null>(null);
@@ -58,6 +66,9 @@ export function Stats({ api }: { api: AppApi }) {
         live?.cycleId === c.id && live.status !== 'idle'
           ? {
               ...c,
+              lifecycle: live.lifecycle ?? c.lifecycle,
+              unknownIntervals: live.unknownIntervals ?? c.unknownIntervals,
+              reviewBoundary: live.reviewBoundary ?? c.reviewBoundary,
               session: {
                 id: live.sessionId,
                 status: live.status,
@@ -70,11 +81,15 @@ export function Stats({ api }: { api: AppApi }) {
     [data.cycles, live],
   );
 
-  const days = useMemo(() => buildDayMetrics(cycles, nowMinute), [cycles, nowMinute]);
-  const dayTotals = useMemo(() => buildCategoryDayTotals(days, nowMinute), [days, nowMinute]);
+  const dayTotals = useMemo(
+    () =>
+      buildCalendarDayTotals(cycles, nowMinute, data.unknownIntervals, undefined, data.activities),
+    [cycles, nowMinute, data.unknownIntervals, data.activities],
+  );
+  const calendarMinute = Math.floor(now / 60_000) * 60_000;
   const period = useMemo(
-    () => buildCategoryPeriod(days, mode, anchor, nowMinute, dayTotals),
-    [days, mode, anchor, nowMinute, dayTotals],
+    () => buildCategoryPeriodFromTotals(dayTotals, mode, anchor, calendarMinute),
+    [mode, anchor, calendarMinute, dayTotals],
   );
   const entries = useMemo(
     () => categoryEntries(period, data.settings.categories, level, drillParentId),
@@ -83,20 +98,17 @@ export function Stats({ api }: { api: AppApi }) {
   const levelTotalMs = useMemo(() => entries.reduce((sum, entry) => sum + entry.ms, 0), [entries]);
   const pct = useMemo(() => percentMap(entries, levelTotalMs), [entries, levelTotalMs]);
   const earliestMs = useMemo(
-    () => (cycles.length ? Math.min(...cycles.map((c) => c.wakeAtMs)) : null),
-    [cycles],
+    () => (dayTotals.size ? Math.min(...[...dayTotals.keys()].map(msOfDateKey)) : null),
+    [dayTotals],
   );
-  const pending = useMemo<PendingSegmentRow[]>(
-    () =>
-      cycles
-        .flatMap((cycle) =>
-          (cycle.session?.segments ?? [])
-            .filter((segment) => categoryOf(segment) === PRE_SLEEP_CATEGORY)
-            .map((segment) => ({ cycleId: cycle.id, segment, wakeAtMs: cycle.wakeAtMs })),
-        )
-        .sort((a, b) => b.segment.startAtMs - a.segment.startAtMs),
-    [cycles],
-  );
+  const pending = useMemo(() => pendingForPeriod(dayTotals, period), [dayTotals, period]);
+  const scopeOf = (row: PendingSegmentRow) => ({
+    startMs: period.startMs,
+    endMs: period.endMs,
+    periodMs:
+      pending.find((p) => p.cycleId === row.cycleId && p.segment.id === row.segment.id)?.periodMs ??
+      0,
+  });
 
   const showPanel = (next: Panel) => {
     if (next === panel) return;
@@ -128,7 +140,7 @@ export function Stats({ api }: { api: AppApi }) {
 
   const switchMode = (next: StatsMode) => {
     setMode(next);
-    setAnchor(Date.now());
+    setAnchor(null);
     setMessage(null);
   };
 
@@ -256,15 +268,19 @@ export function Stats({ api }: { api: AppApi }) {
                   type="button"
                   className="btn ghost stats-period-btn"
                   aria-label="下一个周期"
-                  disabled={!canNextPeriod(mode, anchor, nowMinute)}
-                  onClick={() => setAnchor(shiftPeriod(mode, anchor, 1))}
+                  disabled={!canNextPeriod(mode, anchor, calendarMinute)}
+                  onClick={() => {
+                    const next = shiftPeriod(mode, anchor, 1);
+                    setAnchor(canNextPeriod(mode, next, calendarMinute) ? next : null);
+                  }}
                 >
                   ›
                 </button>
               </div>
+              <small className="muted">按本地自然日分摊，历史与导出按起床日归档</small>
             </div>
 
-            {cycles.length === 0 ? (
+            {cycles.length === 0 && dayTotals.size === 0 ? (
               <div className="hero-card empty">
                 <div className="hero-title">还没有可统计的记录</div>
                 <p className="hint">先到「今日」录入一次睡眠，这里会按周、月、年汇总分类时间。</p>
@@ -289,7 +305,7 @@ export function Stats({ api }: { api: AppApi }) {
                   setAllocating(row);
                   setAllocateTarget(null);
                 }}
-                onEditPending={(row) => setEditor({ cycleId: row.cycleId, segment: row.segment })}
+                onEditPending={setEditor}
                 level={level}
                 onLevelChange={changeLevel}
                 drillParentId={drillParentId}
@@ -329,18 +345,12 @@ export function Stats({ api }: { api: AppApi }) {
         >
           {allocating ? (
             <>
-              <p className="hint mono">
-                {formatDateShort(allocating.wakeAtMs)} {formatClock(allocating.segment.startAtMs)}–
-                {formatClock(allocating.segment.endAtMs || allocating.segment.startAtMs)}
-                {' · '}
-                {formatHuman(
-                  Math.max(
-                    0,
-                    (allocating.segment.endAtMs || allocating.segment.startAtMs) -
-                      allocating.segment.startAtMs,
-                  ),
-                )}
-              </p>
+              <SegmentSummary
+                startAtMs={allocating.segment.startAtMs}
+                endAtMs={allocating.segment.endAtMs}
+                now={timeline}
+                scope={scopeOf(allocating)}
+              />
               <CategoryPicker
                 categories={data.settings.categories}
                 value={allocateTarget}
@@ -370,17 +380,26 @@ export function Stats({ api }: { api: AppApi }) {
             </>
           ) : null}
         </Sheet>
-        {editor && editingCycle ? (
+        {editor && (editor.cycleId === null || editingCycle) ? (
           <SegmentEditor
-            key={`${editor.cycleId}:${editor.segment.id}`}
+            key={JSON.stringify([editor.cycleId, editor.segment.id])}
             segment={editor.segment}
-            segments={editingCycle.session?.segments ?? []}
-            now={editingCycle.closedAtMs ?? now}
+            scope={scopeOf(editor)}
+            segments={
+              editor.cycleId === null
+                ? (data.activities ?? [])
+                : (editingCycle?.session?.segments ?? [])
+            }
+            now={editingCycle?.closedAtMs ?? timeline}
             quickNotes={data.settings.quickNotes}
             title="分配睡前时间"
             onClose={() => setEditor(null)}
             onSplit={(input) => api.splitSegment(editor.cycleId, editor.segment.id, input)}
-            categories={data.settings.categories}
+            categories={
+              editor.cycleId === null
+                ? data.settings.categories.filter((c) => c.id !== 'sleep')
+                : data.settings.categories
+            }
             onSave={(patch) => api.updateSegment(editor.cycleId, editor.segment.id, patch)}
             onMerge={(firstId, secondId, category) =>
               api.mergeSegments(editor.cycleId, firstId, secondId, category)

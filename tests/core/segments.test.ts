@@ -140,6 +140,7 @@ describe('v0.4.0 shared sleep and category totals', () => {
       napMs: 2 * H,
       totalSleepMs: 5 * H,
       awakeMs: 4 * H,
+      unknownMs: 0,
       workMs: H,
       dailyMs: H,
       unclassifiedMs: 2 * H,
