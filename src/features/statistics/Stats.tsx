@@ -7,6 +7,7 @@ import { PRE_SLEEP_CATEGORY } from '../../modules/classification/index';
 import {
   buildCategoryDayTotals,
   buildCategoryPeriod,
+  bucketSleepTotals,
   canNextPeriod,
   canPrevPeriod,
   categoryEntries,
@@ -19,7 +20,7 @@ import {
 import { buildDayMetrics, formatDateShort } from '../../modules/analytics/index';
 import { formatClock, formatHuman } from '../../modules/time-tracking/index';
 import { CategoryStatsPanel, type PendingSegmentRow } from './CategoryStatsPanel';
-import { CategoryManager } from './CategoryManager';
+import { ValueTierManager } from '../../shared/ui/ValueTierManager';
 import { SegmentEditor } from '../../shared/ui/SegmentEditor';
 import { CategoryPicker } from '../../shared/ui/CategoryPicker';
 import { Sheet } from '../../shared/ui/Sheet';
@@ -80,6 +81,7 @@ export function Stats({ api }: { api: AppApi }) {
     () => categoryEntries(period, data.settings.categories, level, drillParentId),
     [period, data.settings.categories, level, drillParentId],
   );
+  const sleepTotals = useMemo(() => bucketSleepTotals(period, dayTotals), [period, dayTotals]);
   const levelTotalMs = useMemo(() => entries.reduce((sum, entry) => sum + entry.ms, 0), [entries]);
   const pct = useMemo(() => percentMap(entries, levelTotalMs), [entries, levelTotalMs]);
   const earliestMs = useMemo(
@@ -283,7 +285,8 @@ export function Stats({ api }: { api: AppApi }) {
                   setView('single');
                 }}
                 pending={pending}
-                categories={data.settings.categories}
+                settings={data.settings}
+                sleepTotals={sleepTotals}
                 busy={busy}
                 onAllocate={(row) => {
                   setAllocating(row);
@@ -313,7 +316,7 @@ export function Stats({ api }: { api: AppApi }) {
             ) : null}
           </>
         ) : (
-          <CategoryManager api={api} />
+          <ValueTierManager api={api} inline />
         )}
       </div>
 

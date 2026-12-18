@@ -4,14 +4,14 @@
 
 个人项目，公开源码；侧载安装，不联网、无账号。
 
-> `refactor/eng` 分支正在做行为保持式工程重构：v0.9.0（`8307835`）是行为、数据与 schema 3 的基线，用户数据和已发布版本不变。工程结构、ADR 与验证入口见 [docs/architecture/overview.md](docs/architecture/overview.md)。
+0.10.3 支持设定入睡目标、手填入睡时间、预览并修复跨天越界记录。统计页置顶清醒总时长，点选五档价值分类即可联动查看周、月、年的时长与占比曲线。
 
 ## 下载 / 安装
 
 - 公开仓库：<https://github.com/Acsaily/waketime>
 - 最新 APK：<https://github.com/Acsaily/waketime/releases/latest>
-- Android 7.0+（minSdk 24）。把 APK 传到手机点安装，或 `adb install -r waketime-0.9.0-release.apk`。
-- 如果手机上已有另一个签名的同包名版本，Android 不允许覆盖；需先导出备份、卸载旧版，再安装。
+- Android 7.0+（minSdk 24）。下载 `waketime-0.10.3-offline.apk`。
+- **旧单机版换签提示**：本版启用独立签名，无法覆盖安装 0.9.1 单机版。先结束活动计时，在设置中导出全量 JSON 到应用外，核对备份可读后再卸载旧版。安装新版，导入备份并核对周期和分类。未确认备份前请勿卸载。
 
 ## 现在有什么
 
@@ -38,7 +38,7 @@
 | compileSdk / targetSdk / minSdk | 36 / 36 / 24                                               |
 | Build Tools                     | 35.0.0                                                     |
 
-单机版包名 `com.personal.waketime.offline`。HTML/JS 随 APK 安装，安装包不申请互联网权限。旧公开版用户先在旧 App 导出全量 JSON，再安装单机版并在「设置 → 数据」导入。核对记录后再处理旧 App。手机计时正在进行时，建议先结束当前周期后再迁移。
+单机版包名 `com.personal.waketime.offline`。HTML/JS 随 APK 安装，安装包不申请互联网权限。旧版迁移请先阅读上方的换签提示。安装后可在「设置 → 数据」导入全量备份。
 
 ## 目录
 

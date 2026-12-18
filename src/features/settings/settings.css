@@ -34,3 +34,43 @@
 .period-export-buttons .btn {
   padding-inline: 6px;
 }
+.repair-notice {
+  background: linear-gradient(135deg, #2e241e, #1d1c20);
+  border-color: #57412d;
+  font-size: 13px;
+}
+.repair-notice .section-head span,
+.repair-preview span:first-child b {
+  color: #ffbf75;
+}
+.repair-row {
+  border-top: 1px solid #ffffff14;
+  padding: 12px 0 5px;
+  font-variant-numeric: tabular-nums;
+}
+.repair-row p {
+  margin: 6px 0 10px;
+  line-height: 1.65;
+  color: #cbbfb7;
+}
+.repair-preview {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  background: #0002;
+  border-radius: 12px;
+  padding: 10px 14px;
+  color: #cbbfb7;
+  font-size: 12px;
+}
+.repair-preview b {
+  display: block;
+  font-size: 21px;
+  margin-top: 3px;
+  color: var(--text);
+}
+.repair-notice .btn {
+  background: #ffbf75;
+  color: #302115;
+  font-weight: 600;
+  margin-top: 6px;
+}

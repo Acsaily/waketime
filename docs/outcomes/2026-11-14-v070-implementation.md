@@ -87,7 +87,7 @@ status: 已实现并通过单测/构建/浏览器/模拟器/真机升级验证
   - `logcat -b crash` 只有 `uiautomator` 自身的段错误，没有 App 崩溃；`VIBRATE` 已授权。模拟器无振动马达，触感/音效的体感仍需真机确认。
 - 真机升级验证（2026-11-14，Redmi Note 12 Turbo / `23049RAD8C`，Android 15，无线调试）：
   - 升级前只读备份：先同签名覆盖安装可调试的 v0.6.0 包（versionCode 8，未启动，不改数据），用 `run-as` 读出 `files/waketime/data.json`，得 **19 周期 / 163 段**（`appVersion 0.6.0`，schema 2），存为 `docs/backup-from-phone/pre-v070-20261114/data-before-install.json`（SHA256 `8b9dba4b…`）；同时备份原生计时状态 `timer-state-before-install.xml`（SHA256 `bd9418a2…`）。
-  - 同签名覆盖安装 v0.7.0（versionCode 9）并启动；再次用可调试包读出 `data.json`：**19 周期 / 163 段，逐段比较 0 缺失、0 处边界/备注/类别变化**；`appVersion` 变为 0.7.0、schema 仍为 2；设置新增 `hapticsEnabled`/`soundEnabled`（均 true）；分类目录新增 `pre-sleep`，用户自定义分类（讨论/机械/迭代知我/第二语言/思考）名称与顺序不变。
+  - 同签名覆盖安装 v0.7.0（versionCode 9）并启动；再次用可调试包读出 `data.json`：**19 周期 / 163 段，逐段比较 0 缺失、0 处边界/备注/类别变化**；`appVersion` 变为 0.7.0、schema 仍为 2；设置新增 `hapticsEnabled`/`soundEnabled`（均 true）；分类目录新增 `pre-sleep`，用户自定义分类（讨论/机械/子项目/第二语言/思考）名称与顺序不变。
   - 活动计时在两次安装后继续走（今日页倒计时与秒表连续），已完成段数仍为 2；真机截图 `docs/shots/phone-v070-*.png`。
   - 真机上发现：1080×2400 长屏、统计页滚到图表区域时，图表内部 `z-index` 会画到底栏之上并挡住「历史/统计/设置」点击。补 `.tabbar { z-index: 20 }` 后重新打包（`fe3442bf…`）并安装，底栏恢复在上层，四个页签点击与滑动都正常。
   - 最终安装为发布包 v0.7.0（versionCode 9）；`logcat -b crash` 无本 App 记录。睡前时间自动标记、拆分/合并没有在真机真实记录上执行（避免改动用户当天数据），由单测、模拟器与浏览器演示覆盖；触感/音效体感待用户日常使用时确认。

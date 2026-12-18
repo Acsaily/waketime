@@ -6,6 +6,10 @@ import { defaultData } from '../../src/application/index';
 import { Today } from '../../src/features/today/Today';
 import { SleepDialog } from '../../src/features/today/SleepDialog';
 import { Settings } from '../../src/features/settings/Settings';
+import { Stats } from '../../src/features/statistics/Stats';
+import { ValueTierManager } from '../../src/shared/ui/ValueTierManager';
+import { changeValueTiers } from '../../src/modules/classification/index';
+import { localGolden } from '../fixtures/synthetic';
 import { formatDateTime, toLocalInputValue } from '../../src/modules/time-tracking/index';
 import { cycle, H, segment, T } from '../fixtures';
 
@@ -67,6 +71,8 @@ function fakeApi() {
     updateSettings: vi.fn(async () => undefined),
     clearAll: noop(),
     manageCategory: noop(),
+    manageValueTier: noop(),
+    repairOverruns: noop(),
     restore: noop(),
     updateSegment: vi.fn(async (): Promise<void> => undefined),
     mergeSegments: noop(),
@@ -100,6 +106,61 @@ afterEach(() => {
 });
 
 describe('feature UI and application boundary', () => {
+  it('点击档位行、色块联动趋势，点标题恢复所有档位和总览', () => {
+    const { api } = fakeApi();
+    const { data, now } = localGolden();
+    vi.spyOn(Date, 'now').mockReturnValue(now);
+    render(<Stats api={{ ...api, data, now, live: null }} />);
+    const chart = within(screen.getByRole('region', { name: '时间价值构成' }));
+    expect(chart.queryByRole('combobox')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '单分类' }));
+    fireEvent.click(chart.getByRole('button', { name: /^高价值产出 / }));
+    expect(chart.getByRole('button', { name: /^高价值产出 /, pressed: true })).toBeVisible();
+    expect(chart.getByText('工作')).toBeVisible();
+    expect(screen.getByRole('img', { name: '高价值产出趋势与占比' })).toBeVisible();
+    fireEvent.click(chart.getByRole('button', { name: /睡眠恢复色块/ }));
+    expect(chart.getByText('主睡眠与补觉')).toBeVisible();
+    expect(screen.getByRole('img', { name: '睡眠恢复趋势与占比' })).toBeVisible();
+    fireEvent.click(chart.getByText('时间价值构成'));
+    expect(chart.getByText('高价值产出')).toBeVisible();
+    expect(chart.getByText('睡眠恢复')).toBeVisible();
+    expect(screen.getByRole('img', { name: '分类合计趋势' })).toBeVisible();
+    expect(screen.getByRole('button', { name: '合计', pressed: true })).toBeVisible();
+    expect(screen.queryByText('档位内大类占比')).toBeNull();
+  });
+
+  it('三个管理模块独立切换，细分继承大类的新档位并可覆盖和恢复', async () => {
+    const { api } = fakeApi();
+    api.data = localGolden().data;
+    const managerApi: AppApi = {
+      ...api,
+      manageValueTier: async (action) => {
+        Object.assign(api.data.settings, changeValueTiers(api.data.settings, action));
+      },
+    };
+    render(<ValueTierManager api={managerApi} inline />);
+    const selectModule = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+    expect(screen.getByText('＋ 新建档位')).toBeVisible();
+    expect(screen.queryByLabelText('新分类名称')).toBeNull();
+    selectModule('大类模块');
+    expect(screen.queryByText('＋ 新建档位')).toBeNull();
+    expect(screen.queryByLabelText('学习价值档位')).toBeNull();
+    const root = screen.getByLabelText('工作价值档位');
+    fireEvent.change(root, { target: { value: 'necessary' } });
+    await waitFor(() => expect(root).toHaveValue('necessary'));
+    selectModule('细分模块');
+    expect(screen.queryByLabelText('工作价值档位')).toBeNull();
+    const child = screen.getByLabelText('学习价值档位');
+    expect(child).toHaveDisplayValue('继承 · 必要日常');
+    fireEvent.change(child, { target: { value: 'leisure' } });
+    await waitFor(() => expect(child).toHaveDisplayValue('主动娱乐'));
+    fireEvent.change(child, { target: { value: '' } });
+    await waitFor(() => expect(child).toHaveDisplayValue('继承 · 必要日常'));
+    expect(api.data.settings.categories.find((item) => item.id === 'cat-study')).not.toHaveProperty(
+      'valueTierId',
+    );
+    expect(api.manageCategory).not.toHaveBeenCalled();
+  });
   it('lap is locked until completion, then opens editor with the ended segment; failed edit retains input', async () => {
     const { api, next } = fakeApi();
     const lap = deferred<LiveState>();

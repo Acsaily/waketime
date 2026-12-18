@@ -34,4 +34,17 @@ export {
 } from './domain/segments';
 export type { SegmentSnapshot, SplitInput } from './domain/splitSegments';
 export { snapshotOf, matchesSnapshot, splitSegments } from './domain/splitSegments';
-export { sanitizeCycle, closeForNextSleep, latestRecordedBoundary } from './domain/cycles';
+export {
+  sanitizeCycle,
+  sealCycle,
+  closeForNextSleep,
+  latestRecordedBoundary,
+  findOverrunSegments,
+  repairOverrunSegments,
+} from './domain/cycles';
+export {
+  DEFAULT_SLEEP_ANCHOR,
+  parseSleepAnchor,
+  sleepAnchorState,
+  type SleepAnchor,
+} from './domain/sleepAnchor';

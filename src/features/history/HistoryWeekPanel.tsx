@@ -245,17 +245,11 @@ export function HistoryWeekPanel({
             综述还发现，入睡时间与睡眠时长的日间波动、社会时差，与肥胖、血糖调节变差、代谢综合征和心血管风险相关。以上是观察性证据，相关不等于因果，但规律作息通常被认为是低成本的改善方向。
           </p>
           <p className="history-citations">
-            <a href="https://doi.org/10.1093/sleep/zsad253" target="_blank" rel="noreferrer">
-              Windred 等，SLEEP 2024
-            </a>
-            {' · '}
-            <a href="https://pubmed.ncbi.nlm.nih.gov/32700156/" target="_blank" rel="noreferrer">
-              Zuraikat 等，Curr Diab Rep 2020
-            </a>
-            {' · '}
-            <a href="https://pubmed.ncbi.nlm.nih.gov/36873401/" target="_blank" rel="noreferrer">
-              Zhang &amp; Qin，Front Cardiovasc Med 2023
-            </a>
+            Windred 等，SLEEP 2024（DOI 10.1093/sleep/zsad253）
+            <br />
+            Zuraikat 等，Curr Diab Rep 2020（PMID 32700156）
+            <br />
+            Zhang &amp; Qin，Front Cardiovasc Med 2023（PMID 36873401）
           </p>
         </details>
       </section>

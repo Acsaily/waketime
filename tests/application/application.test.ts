@@ -314,6 +314,30 @@ function records(app: ReturnType<typeof createApplication>, id = base) {
 }
 
 describe('application coordination without React', () => {
+  it('修正与偏好写入串行，落盘失败不提前发布，重复修正不写入', async () => {
+    const initial = defaultData();
+    initial.cycles = [cycle([segment('long', T, T + 6 * H)])];
+    const { app, saveFaults, persisted, saves } = fixture({ native: false, initial });
+    await app.initialize();
+    saveFaults.push(async () => {
+      throw new Error('disk failed');
+    });
+    const preview = app.getSnapshot().data.cycles;
+    await expect(app.repairOverruns(preview)).rejects.toThrow('disk failed');
+    expect(app.getSnapshot().data).toEqual(initial);
+    await Promise.all([
+      app.repairOverruns(preview),
+      app.manageValueTier({ kind: 'map', categoryId: 'work', valueTierId: 'leisure' }),
+      app.updateSettings({ soundEnabled: false }),
+    ]);
+    expect(persisted().cycles[0].session!.segments[0].endAtMs).toBe(T + 3 * H);
+    expect(persisted().settings.categories[0].valueTierId).toBe('leisure');
+    expect(persisted().settings.soundEnabled).toBe(false);
+    const count = saves.length;
+    await expect(app.repairOverruns(preview)).rejects.toThrow('记录已更新');
+    await app.repairOverruns(app.getSnapshot().data.cycles);
+    expect(saves).toHaveLength(count);
+  });
   it('initializes only once, publishes migration then native mirror and supplies stable snapshots', async () => {
     const f = fixture();
     const prev = f.app.getSnapshot();

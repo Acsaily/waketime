@@ -4,6 +4,7 @@ import {
   editSegment,
   mergeAdjacentSegments,
   categoryOf,
+  repairOverrunSegments,
   splitSegments,
   validateSleepInput,
   latestRecordedBoundary,
@@ -15,6 +16,8 @@ import {
 } from '../modules/time-tracking/index';
 import {
   changeCategories,
+  changeValueTiers,
+  type ValueTierAction,
   requireSelectableCategory,
   type CategoryAction,
 } from '../modules/classification/index';
@@ -286,6 +289,22 @@ export function createApplication({
   };
   const updateSettings = (patch: Partial<AppData['settings']>) =>
     queueEdit(() => persistSettings(patch));
+  const manageValueTier = (action: ValueTierAction) =>
+    queueEdit(async () => {
+      requireReadyAndWritable();
+      await persistSettings(changeValueTiers(snapshot.data.settings, action));
+    });
+  const repairOverruns = (preview: AppData['cycles']) =>
+    queueEdit(async () => {
+      requireReadyAndWritable();
+      const data = snapshot.data;
+      if (data.cycles !== preview) throw new Error('记录已更新，请核对最新预览后重试');
+      const cycles = repairOverrunSegments(data.cycles, clock.now());
+      if (cycles.every((cycle, index) => cycle === data.cycles[index])) return;
+      const next = { ...data, cycles };
+      await store.save(next);
+      writeData(next);
+    });
 
   const clearAll = () =>
     queueEdit(async () => {
@@ -536,6 +555,8 @@ export function createApplication({
     updateSettings,
     clearAll,
     manageCategory,
+    manageValueTier,
+    repairOverruns,
     restore,
     updateSegment,
     mergeSegments,

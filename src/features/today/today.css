@@ -1,3 +1,53 @@
+.sleep-anchor {
+  display: grid;
+  gap: 8px;
+  text-align: left;
+  color: #bbcbff;
+  background: linear-gradient(110deg, #1d2943, #1a1d2c);
+  border: 1px solid #324268;
+  border-radius: 16px;
+  padding: 13px 15px;
+  font-variant-numeric: tabular-nums;
+}
+.sleep-anchor.soon,
+.sleep-anchor.late {
+  background: linear-gradient(110deg, #30274c, #201e32);
+  border-color: #4c416a;
+  color: #d0bdff;
+}
+.sleep-anchor.off {
+  color: var(--muted);
+  background: var(--card);
+  border-color: var(--line);
+}
+.anchor-title {
+  display: flex;
+  align-items: center;
+  font-weight: 600;
+  gap: 7px;
+}
+.anchor-title span {
+  margin-left: auto;
+  font-size: 12px;
+  font-weight: 400;
+}
+.anchor-title small {
+  background: #ffffff12;
+  padding: 3px 7px;
+  border-radius: 8px;
+}
+.anchor-copy {
+  color: #d6dcea;
+  font-size: 13px;
+}
+.anchor-copy b {
+  color: white;
+  font-size: 15px;
+}
+.sleep-anchor + .hero-card.empty {
+  margin-top: 0;
+}
+
 .sleep-head {
   display: flex;
   justify-content: space-between;

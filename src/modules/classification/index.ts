@@ -32,3 +32,12 @@ export {
   changeCategories,
 } from './domain/categories';
 export { categoryColor } from './domain/categoryColors';
+export {
+  TIER_TEMPLATES,
+  defaultValueTiers,
+  parseValueTiers,
+  resolveValueTier,
+  changeValueTiers,
+  type ValueTierDefinition,
+  type ValueTierAction,
+} from './domain/valueTiers';

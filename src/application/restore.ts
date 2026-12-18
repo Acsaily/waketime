@@ -1,6 +1,7 @@
 import {
   completeCategories,
-  isFixedSystemCategory,
+  defaultValueTiers,
+  type ValueTierDefinition,
   type CategoryDefinition,
 } from '../modules/classification/index';
 import { parseDataText, type AppData } from './recordCodec';
@@ -10,6 +11,7 @@ import { dayFileName } from './exportFormat';
 export interface RestoreBackup {
   cycles: Cycle[];
   categories: CategoryDefinition[];
+  valueTiers?: ValueTierDefinition[];
   partial?: true;
 }
 export type RestoreMode = 'overwrite' | 'merge';
@@ -36,6 +38,7 @@ export function readRestoreBackup(
   return {
     cycles: parsed.cycles,
     categories: parsed.settings.categories,
+    ...(parsed.settings.valueTiers ? { valueTiers: parsed.settings.valueTiers } : {}),
     ...(hasScope || legacySingleCycle ? { partial: true } : {}),
   };
 }
@@ -47,8 +50,8 @@ export function categoryConflicts(
   return backup.flatMap((b) => {
     const a = local.find((c) => c.id === b.id);
     return a &&
-      !isFixedSystemCategory(b.id) &&
       (a.name !== b.name ||
+        a.valueTierId !== b.valueTierId ||
         a.archived !== b.archived ||
         (a.color ?? null) !== (b.color ?? null) ||
         (a.parentId ?? null) !== (b.parentId ?? null))
@@ -92,10 +95,22 @@ export function buildRestoredData(
     if (cycle.id !== protectedCycleId) map.set(cycle.id, cycle);
   }
   const cycles = [...map.values()].sort((a, b) => b.wakeAtMs - a.wakeAtMs);
+  const local = current.settings.valueTiers;
+  const incoming = backup.valueTiers;
+  let valueTiers = local;
+  if (incoming && (local || JSON.stringify(incoming) !== JSON.stringify(defaultValueTiers()))) {
+    valueTiers =
+      mode === 'merge' && local
+        ? [...local, ...incoming.filter((tier) => !local.some((item) => item.id === tier.id))].map(
+            (tier, order) => ({ ...tier, order }),
+          )
+        : incoming;
+  }
   return {
     ...current,
     settings: {
       ...current.settings,
+      ...(valueTiers ? { valueTiers } : {}),
       categories: completeCategories(
         categories,
         cycles.flatMap((c) => c.session?.segments ?? []),

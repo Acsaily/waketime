@@ -5,6 +5,7 @@ import {
   repairWakeGap,
   sanitizeSegments,
   closeForNextSleep,
+  sealCycle,
   type Cycle,
 } from '../modules/time-tracking/index';
 import { completeCategories } from '../modules/classification/index';
@@ -75,7 +76,11 @@ export function updateCycle(
 ): AppData {
   return {
     ...data,
-    cycles: data.cycles.map((c) => (c.id === cycleId ? { ...c, ...patch, updatedAtMs: nowMs } : c)),
+    cycles: data.cycles.map((cycle) => {
+      if (cycle.id !== cycleId) return cycle;
+      const next = { ...cycle, ...patch, updatedAtMs: nowMs };
+      return patch.closedAtMs != null ? sealCycle(next, patch.closedAtMs, nowMs) : next;
+    }),
   };
 }
 

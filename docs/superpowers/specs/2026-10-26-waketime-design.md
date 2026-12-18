@@ -49,7 +49,7 @@
 | 项 | 事实 |
 |---|---|
 | 设备 | 安卓手机（用户自用，HyperOS 系小米设备可能性大），侧载 APK |
-| 开发机 | Windows；工作区 `G:\AI\Deepseek\app-maker`；Node 24.19 / npm 11.17；JDK 25（不能用于本构建链） |
+| 开发机 | Windows；Node 24.19 / npm 11.17；JDK 25（不能用于本构建链） |
 | 缺失 | 无 Flutter、无 Android SDK、无 adb/gradle/ANDROID_HOME |
 | 沙箱 | workspace-write：只能写工作区与临时目录。因此 JDK、SDK、Gradle 缓存、npm 缓存全部装进工作区 `.toolchain/` |
 | 网络 | 沙箱内 curl/.NET 的 TLS 失败（schannel 无凭证），但 **Node 自带 TLS 可直连**（已实测 registry.npmjs.org 200）。下载优先走 Node 脚本；JVM 的下载能力在 M0 验证 |
@@ -356,7 +356,7 @@
 ## 14. 架构与代码布局
 
 ```
-G:\AI\Deepseek\app-maker\
+waketime/
 ├─ .toolchain\            # jdk21、android-sdk（不进 git）
 ├─ docs\superpowers\specs\ # 本设计文档
 ├─ src\                   # React + TS

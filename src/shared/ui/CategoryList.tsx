@@ -2,14 +2,18 @@ import { useMemo, useRef, useState } from 'react';
 import type { AppApi } from '../../application/index';
 import {
   CATEGORY_PALETTE,
+  defaultValueTiers,
   isSystemCategory,
   PRE_SLEEP_CATEGORY,
+  resolveValueTier,
   type CategoryDefinition,
+  type ValueTierAction,
 } from '../../modules/classification/index';
 import { categoryColor } from '../../modules/classification/index';
 
-export function CategoryManager({ api }: { api: AppApi }) {
-  const catalog = api.data.settings.categories;
+export function CategoryList({ api, child }: { api: AppApi; child: boolean }) {
+  const { categories: catalog, valueTiers = defaultValueTiers() } = api.data.settings;
+  const active = valueTiers.filter((tier) => !tier.archived);
   const [name, setName] = useState('');
   const [parentForNew, setParentForNew] = useState('');
   const [editing, setEditing] = useState<string | null>(null);
@@ -20,7 +24,6 @@ export function CategoryManager({ api }: { api: AppApi }) {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [message, setMessage] = useState<{ text: string; error: boolean } | null>(null);
   const locked = useRef(false);
-  const nameInput = useRef<HTMLInputElement>(null);
 
   const topUsers = useMemo(
     () => catalog.filter((c) => !isSystemCategory(c.id) && !c.archived && !c.parentId),
@@ -28,23 +31,27 @@ export function CategoryManager({ api }: { api: AppApi }) {
   );
   const activeChildren = (parentId: string) =>
     catalog.filter((c) => c.parentId === parentId && !isSystemCategory(c.id) && !c.archived);
-  const preSleep = catalog.find((c) => c.id === PRE_SLEEP_CATEGORY);
-  const archived = catalog.filter((c) => c.archived);
+  const archived = catalog.filter((c) => c.archived && Boolean(c.parentId) === child);
+  const parentId = topUsers.find((parent) => parent.id === parentForNew)?.id ?? topUsers[0]?.id;
 
-  const perform = async (action: Parameters<AppApi['manageCategory']>[0], text: string) => {
+  const perform = async (
+    action: Parameters<AppApi['manageCategory']>[0] | Extract<ValueTierAction, { kind: 'map' }>,
+    text: string,
+  ) => {
     if (locked.current) return;
     locked.current = true;
     setBusy(true);
     setMessage(null);
     try {
-      await api.manageCategory(action);
+      if (action.kind === 'map') await api.manageValueTier(action);
+      else await api.manageCategory(action);
       setMessage({ text, error: false });
       setEditing(null);
       setMove(null);
       setColorTarget(null);
       if (action.kind === 'add') {
         setName('');
-        setParentForNew('');
+        if (action.parentId) setCollapsed((current) => ({ ...current, [action.parentId!]: false }));
       }
     } catch (e) {
       setMessage({ text: e instanceof Error ? e.message : String(e), error: true });
@@ -161,7 +168,7 @@ export function CategoryManager({ api }: { api: AppApi }) {
     move?.id === c.id ? (
       <div className="category-move">
         <label className="field">
-          <span>归到哪个大类（大类不能挂在小标签下）</span>
+          <span>选择所属大类</span>
           <select
             aria-label={`${c.name}归属`}
             value={move.parentId}
@@ -198,9 +205,48 @@ export function CategoryManager({ api }: { api: AppApi }) {
       </div>
     ) : null;
 
-  const row = (c: CategoryDefinition, child: boolean) => {
+  const mapping = (category: CategoryDefinition) => {
+    const assigned = active.find((tier) => tier.id === category.valueTierId);
+    const automatic = resolveValueTier(
+      category.parentId ?? category.id,
+      !child && assigned
+        ? catalog.map((item) => (item === category ? { ...item, valueTierId: undefined } : item))
+        : catalog,
+      valueTiers,
+    );
+    return (
+      <label className="tier-map">
+        <span>{child ? '价值档位' : '归属价值模块'}</span>
+        <select
+          aria-label={`${category.name}价值档位`}
+          value={assigned?.id ?? ''}
+          disabled={busy}
+          onChange={(event) =>
+            void perform(
+              {
+                kind: 'map',
+                categoryId: category.id,
+                valueTierId: event.target.value || null,
+              },
+              '价值档位已更新',
+            )
+          }
+        >
+          <option value="">
+            {child ? '继承' : '自动'} · {automatic?.name ?? '未映射'}
+          </option>
+          {active.map((tier) => (
+            <option key={tier.id} value={tier.id}>
+              {tier.name}
+            </option>
+          ))}
+        </select>
+      </label>
+    );
+  };
+
+  const row = (c: CategoryDefinition) => {
     const kids = child ? 0 : activeChildren(c.id).length;
-    const collapsedHere = collapsed[c.id] === true;
     return (
       <div className={`category-management-row ${child ? 'category-child-row' : ''}`} key={c.id}>
         {editing === c.id ? (
@@ -209,48 +255,19 @@ export function CategoryManager({ api }: { api: AppApi }) {
           <>
             <strong className="category-name">
               {colorDot(c)}
-              {kids > 0 ? (
-                <button
-                  type="button"
-                  className="category-collapse"
-                  aria-expanded={!collapsedHere}
-                  aria-label={`${collapsedHere ? '展开' : '收起'}${c.name}的小标签`}
-                  disabled={busy}
-                  onClick={() =>
-                    setCollapsed((current) => ({ ...current, [c.id]: !current[c.id] }))
-                  }
-                >
-                  {collapsedHere ? '▸' : '▾'}
-                </button>
-              ) : null}
               <span>{c.name}</span>
-              {child ? <span className="category-child-tag">小标签</span> : null}
-              {kids > 0 ? <span className="category-child-count">{kids} 个小标签</span> : null}
+              {kids > 0 ? <span className="category-child-count">{kids} 个细分</span> : null}
             </strong>
             {colorTarget === c.id ? colorPalette(c) : null}
+            {mapping(c)}
             <div className="category-row-actions">
-              {!child ? (
-                <button
-                  className="chip"
-                  disabled={busy}
-                  onClick={() => {
-                    setParentForNew(c.id);
-                    setName('');
-                    setMessage(null);
-                    setCollapsed((current) => ({ ...current, [c.id]: false }));
-                    nameInput.current?.focus();
-                  }}
-                >
-                  + 小标签
-                </button>
-              ) : null}
               <button
                 className="chip"
                 aria-label={`修改${c.name}的归属`}
-                disabled={busy}
+                disabled={busy || kids > 0}
                 onClick={() => setMove({ id: c.id, parentId: c.parentId ?? '' })}
               >
-                {child ? '换大类' : '归大类'}
+                {child ? '换大类' : '转细分'}
               </button>
               <button
                 className="chip"
@@ -306,95 +323,116 @@ export function CategoryManager({ api }: { api: AppApi }) {
 
   return (
     <section className="section category-manager" aria-busy={busy}>
-      <div className="section-head">
-        <span>分类管理</span>
-        <span className="small muted">大类 → 小标签，最多两级</span>
-      </div>
+      <div className="section-head">{child ? '细分归属' : '大类归属'}</div>
       <p className="hint">
-        把时间分给你自己的类别。点色块换颜色；删除已使用标签只会停用，历史名称、备注和时长都会保留，之后可以改标或恢复。
+        {child
+          ? '细分默认继承大类的价值档位，也可以单独指定。'
+          : '为大类选择价值档位，未单独指定的细分会一起更新。'}
       </p>
-      <div className="category-add">
-        <input
-          ref={nameInput}
-          aria-label="新分类名称"
-          placeholder={parentForNew ? '新小标签名称，例如：学日语' : '新大类名称，例如：工作'}
-          value={name}
-          maxLength={24}
-          disabled={busy}
-          onChange={(e) => setName(e.target.value)}
-        />
-        <select
-          aria-label="新分类归属"
-          value={parentForNew}
-          disabled={busy}
-          onChange={(e) => setParentForNew(e.target.value)}
-        >
-          <option value="">作为大类</option>
-          {topUsers.map((p) => (
-            <option key={p.id} value={p.id}>
-              归到：{p.name}
-            </option>
-          ))}
-        </select>
-        <button
-          className="btn"
-          disabled={busy || !name.trim()}
-          onClick={() =>
-            void perform(
-              {
-                kind: 'add',
-                id: `cat-${crypto.randomUUID()}`,
-                name,
-                parentId: parentForNew || null,
-              },
-              parentForNew ? '小标签已添加' : '大类已添加',
-            )
-          }
-        >
-          添加
-        </button>
-      </div>
+      {child && !parentId ? (
+        <p className="hint">请先到大类模块添加一个大类。</p>
+      ) : (
+        <div className={`category-add ${child ? '' : 'root-add'}`}>
+          <input
+            aria-label="新分类名称"
+            placeholder={child ? '新细分名称' : '新大类名称，例如工作'}
+            value={name}
+            maxLength={24}
+            disabled={busy}
+            onChange={(e) => setName(e.target.value)}
+          />
+          {child && (
+            <select
+              aria-label="新分类归属"
+              value={parentId}
+              disabled={busy}
+              onChange={(e) => setParentForNew(e.target.value)}
+            >
+              {topUsers.map((p) => (
+                <option key={p.id} value={p.id}>
+                  归到：{p.name}
+                </option>
+              ))}
+            </select>
+          )}
+          <button
+            className="btn"
+            disabled={busy || !name.trim()}
+            onClick={() =>
+              void perform(
+                {
+                  kind: 'add',
+                  id: `cat-${crypto.randomUUID()}`,
+                  name,
+                  parentId: child ? parentId : null,
+                },
+                child ? '细分已添加' : '大类已添加',
+              )
+            }
+          >
+            添加
+          </button>
+        </div>
+      )}
       <div className="category-management-list">
-        {preSleep ? (
-          <div className="category-management-row category-system-row" key={preSleep.id}>
-            {editing === preSleep.id ? (
-              renameEditor(preSleep)
-            ) : (
-              <>
-                <strong className="category-name">
-                  {colorDot(preSleep)}
-                  <span>{preSleep.name}</span>
-                  <span className="category-system-tag">系统 · 仅可改名</span>
-                </strong>
-                <div className="category-row-actions">
+        {child
+          ? topUsers.map((parent) => {
+              const children = activeChildren(parent.id);
+              if (!children.length) return null;
+              return (
+                <div className="category-group" key={parent.id}>
                   <button
-                    className="chip"
-                    disabled={busy}
-                    onClick={() => {
-                      setEditing(preSleep.id);
-                      setEditName(preSleep.name);
-                      setMessage(null);
-                    }}
+                    type="button"
+                    className="category-collapse"
+                    aria-expanded={!collapsed[parent.id]}
+                    aria-label={`${collapsed[parent.id] ? '展开' : '收起'}${parent.name}的小标签`}
+                    onClick={() =>
+                      setCollapsed((current) => ({ ...current, [parent.id]: !current[parent.id] }))
+                    }
                   >
-                    改名
+                    {collapsed[parent.id] ? '▸' : '▾'} {parent.name} · {children.length} 个细分
                   </button>
+                  {!collapsed[parent.id] && children.map(row)}
                 </div>
-              </>
-            )}
-          </div>
-        ) : null}
-        {topUsers.map((parent) => (
-          <div className="category-group" key={parent.id}>
-            {row(parent, false)}
-            {collapsed[parent.id] === true
-              ? null
-              : activeChildren(parent.id).map((child) => row(child, true))}
-          </div>
-        ))}
+              );
+            })
+          : topUsers.map(row)}
+        {!child &&
+          catalog
+            .filter((item) => isSystemCategory(item.id))
+            .map((system) => (
+              <div className="category-management-row category-system-row" key={system.id}>
+                {editing === system.id ? (
+                  renameEditor(system)
+                ) : (
+                  <>
+                    <strong className="category-name">
+                      {colorDot(system)}
+                      <span>{system.id === 'sleep' ? '主睡眠与补觉' : system.name}</span>
+                      <span className="category-system-tag">系统</span>
+                    </strong>
+                    {system.id === PRE_SLEEP_CATEGORY && (
+                      <div className="category-row-actions">
+                        <button
+                          className="chip"
+                          disabled={busy}
+                          onClick={() => {
+                            setEditing(system.id);
+                            setEditName(system.name);
+                            setMessage(null);
+                          }}
+                        >
+                          改名
+                        </button>
+                      </div>
+                    )}
+                    {mapping(system)}
+                  </>
+                )}
+              </div>
+            ))}
       </div>
-      <p className="tiny">
-        未分类用于兜底，补觉用于睡眠计算，睡前时间由系统在开启第二天时标记；这三个系统标签不能当小标签。有大类的小标签被删除后仍保留原来的大类，历史显示不会丢。
-      </p>
+      <p className="tiny">点色块换颜色。删除已使用的分类只会停用，历史记录仍保留。</p>
       {archived.length ? (
         <details className="archived-categories">
           <summary>已停用分类（历史仍保留）</summary>
@@ -411,6 +449,7 @@ export function CategoryManager({ api }: { api: AppApi }) {
                   </span>
                   <span>{parent ? `${parent.name} / ${c.name}` : c.name}</span>
                 </span>
+                {mapping(c)}
                 <div className="category-row-actions">
                   <button
                     className="chip"

@@ -14,6 +14,7 @@ export interface CategoryDefinition {
   color?: string;
   /** 只支持两级：null/undefined = 大类，否则指向一个大类。 */
   parentId?: CategoryId | null;
+  valueTierId?: string;
 }
 
 export type CategoryCatalog = CategoryDefinition[];
@@ -173,7 +174,11 @@ export function completeCategories(
   for (const system of defaultCategories().filter((c) => isFixedSystemCategory(c.id))) {
     const index = result.findIndex((c) => c.id === system.id);
     if (index < 0) result.push(system);
-    else result[index] = system;
+    else
+      result[index] = {
+        ...system,
+        ...(result[index].valueTierId ? { valueTierId: result[index].valueTierId } : {}),
+      };
   }
   const preSleep = result.find((c) => c.id === PRE_SLEEP_CATEGORY);
   if (!preSleep) {
@@ -228,6 +233,7 @@ export function parseCategories(value: unknown): CategoryDefinition[] | null {
       name: c.name.trim(),
       archived: c.archived,
       ...(color ? { color } : {}),
+      ...(isCategoryId(c.valueTierId) ? { valueTierId: c.valueTierId } : {}),
       parentId,
     });
   }

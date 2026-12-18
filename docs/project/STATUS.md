@@ -1,11 +1,13 @@
 ---
-updated: 2026-12-07
-status: feat/manual-sleep-start 已实现并通过本地严格门；待独立评审与待审 PR；正式签名缺失
+updated: 2026-12-18
+status: 0.10.3 单机版通过本地严格验收，启用独立发布签名
 ---
 
 # Current status
 
 ## Stage
+
+2026-12-18 单机版 0.10.3 保留手填入睡时间，新增睡眠目标提醒、历史越界修复、五档价值分类与时长和占比联动趋势。换签迁移前务必先导出并核对全量备份。详见[本地验收记录](../outcomes/2026-12-18-offline.md)。
 
 2026-12-07 增量分支 `feat/manual-sleep-start`（基于 `origin/main` / `4d63694`）：在既有“开启第二天”对话框增加可选入睡时间。默认继续按起床时间与睡眠时长反推；用户编辑入睡框后两个时刻成为权威，手动值经应用层校验后原样进入既有原生 `startCycle` 并持久化。手动入睡必须晚于已有记录的最后时间点，冲突在写入前拒绝；原快速/自动路径保持契约。本地严格门通过（255 Vitest / 1 私人样本跳过、9 属性、26 组差分零差异、15 浏览器 E2E、36 原生 JUnit），正在等待独立评审与待审 PR；不改变 schema、版本或已发布数据。详见 [实施与验收记录](../outcomes/2026-12-07-manual-sleep-start.md)。
 
@@ -41,7 +43,7 @@ v0.5.0 的自定义分类与手动补分段仍保留在基线中；v0.5.0 的「
 - v0.9.0 浏览器（2026-11-23，隔离演示数据 375×812 / 360×800）：总览卡展开显示「总睡眠 56h / 清醒 : 睡眠 30% : 70%」与分色条，再点收起（`aria-expanded` 回 false）；分类管理收起后子标签行数 3 → 1、再点恢复；360 宽无横向溢出。
 - v0.8.1 本机（2026-11-17）：Vitest **118 用例 / 12 文件全过**（新增 3 个今日页汇总层级用例）；`tsc --noEmit` + Vite 构建通过；`:app:assembleDebug` / `:app:assembleRelease` 成功（versionCode 11 / 0.8.1）。交付包 `waketime-0.8.1-release.apk`（3,409,396 字节，SHA256 `d1ef56a6d0be348f314d59a807d7c33277da9dcf3b9bb07053ac4f61ea11d554`）。
 - v0.8.1 浏览器块级验证（2026-11-17，隔离演示数据，375×812 / 360×800）：大类层「工作 5h30m / 日常 1h30m / 未分类 0m」，点「工作」进入「工作（未细分）2h、学日语 2h30m、机械 1h」，点框内任意处返回大类层；360 宽无横向溢出。今日页依赖原生 live 状态，浏览器用临时入口单独挂载该组件验证（入口已删除，未入库）。
-- v0.8.1 真机（2026-11-17，Redmi Note 12 Turbo / `23049RAD8C`，Android 15，无线调试）：升级前备份 `docs/backup-from-phone/pre-v081-20261117/before-data.json`（22 周期 / 187 段 / 14 分类，SHA256 `4b306cda…`）与 `before-timer-state.xml`（`d6ebc268…`）；同签名覆盖安装 0.8.1（debug 读取 + 正式包）后逐段 **0 缺失、0 变化、0 新增**，仅 `appVersion` 0.8.0 → 0.8.1，schema 仍 3；正式包装回后再读仍 22/187。真机三态截图：大类层「工作 1h10m › / 日常 10m › / 吃饭 1h35m / 未分类 17m」→「工作（未细分）53m、迭代知我 17m」→ 点框内任意处返回；`logcat -b crash` 无 App 崩溃。截图 `docs/shots/phone-v081-*.png`。
+- v0.8.1 真机（2026-11-17，Redmi Note 12 Turbo / `23049RAD8C`，Android 15，无线调试）：升级前备份 `docs/backup-from-phone/pre-v081-20261117/before-data.json`（22 周期 / 187 段 / 14 分类，SHA256 `4b306cda…`）与 `before-timer-state.xml`（`d6ebc268…`）；同签名覆盖安装 0.8.1（debug 读取 + 正式包）后逐段 **0 缺失、0 变化、0 新增**，仅 `appVersion` 0.8.0 → 0.8.1，schema 仍 3；正式包装回后再读仍 22/187。真机三态截图：大类层「工作 1h10m › / 日常 10m › / 吃饭 1h35m / 未分类 17m」→「工作（未细分）53m、子项目 17m」→ 点框内任意处返回；`logcat -b crash` 无 App 崩溃。截图 `docs/shots/phone-v081-*.png`。
 - v0.8.0 本机（2026-11-16）：Vitest **115 用例 / 12 文件全过**；`tsc --noEmit` + Vite 构建通过；安卓原生单测 34 + 1 通过；`:app:assembleDebug` / `:app:assembleRelease` 成功（versionCode 10 / 0.8.0）。交付包 `waketime-0.8.0-release.apk`（3,408,672 字节，SHA256 `0e1e4dd1a210b2b43341de773f7a297ddaa5db96837113f2e8ed03d673ccafd6`）；debug 与 release 证书同为 `4fbcc019…`（`CN=Personal Waketime`）。
 - v0.8.0 真机（2026-11-16，Redmi Note 12 Turbo / `23049RAD8C`，Android 15，无线调试）：升级前 v0.7.0 release（schema 2）经同签名 v0.8.0 debug 包覆盖后、启动前只读读出 **21 周期 / 180 段**，备份 `docs/backup-from-phone/pre-v080-20261116/before-data.json`（SHA256 `ad2e5138…`）、`before-data.prev.json`（`d7bffacb…`）、`before-timer-state.xml`（`63101c8a…`）；启动迁移后 schema 3 / 0.8.0，**逐段 0 缺失、0 变化、0 新增**，分类 12 个保留并补 `parentId`；覆盖安装正式包后回读仍 **21 周期 / 180 段**、与迁移后逐段一致；最终装回正式包，今日页数据与活动计时连续，统计页「大类/细分」、睡前时间分配卡、分类管理面板正常，`logcat -b crash` 无 App 崩溃。截图 `docs/shots/phone-v080-*.png`。
 - v0.8.0 浏览器（2026-11-16，上一会话）：375×812 / 360×800 大类/细分切换、点大类下钻、层级配色、层级选择器贴标签、睡前时间分配正常，360 宽无横向溢出；未读写真机 `data.json`。

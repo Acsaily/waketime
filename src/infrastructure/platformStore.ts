@@ -16,6 +16,13 @@ const recordFiles: RecordFileSystem = {
     await Filesystem.writeFile({ path, directory: Directory.Data, encoding: Encoding.UTF8, data });
   },
   async mkdir(path) {
+    const parts = path.split('/');
+    const name = parts.pop();
+    const parent = await Filesystem.readdir({
+      path: parts.join('/') || '.',
+      directory: Directory.Data,
+    }).catch(() => null);
+    if (parent?.files.some((entry) => entry.name === name && entry.type === 'directory')) return;
     await Filesystem.mkdir({ path, directory: Directory.Data, recursive: true });
   },
   async list(path) {

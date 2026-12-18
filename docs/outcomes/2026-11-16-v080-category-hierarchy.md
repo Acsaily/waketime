@@ -68,7 +68,7 @@ status: v0.8.0 已实现；单测/构建/浏览器/真机升级与数据回读�
 
 - 本机（2026-11-16）：Vitest **115 用例 / 12 文件全过**；`tsc --noEmit` + Vite 构建通过；安卓原生单测 `TimerRepositoryTest` 34 + 工程示例 1 全过；`:app:assembleDebug` / `:app:assembleRelease` 成功（versionCode 10 / 0.8.0）。交付包 `waketime-0.8.0-release.apk`（3,408,672 字节，SHA256 `0e1e4dd1a210b2b43341de773f7a297ddaa5db96837113f2e8ed03d673ccafd6`）；debug 与 release 证书同为 SHA-256 `4fbcc019d22ecb3e00b8abdf2aefb612254262a5735a5b33d3e1a9edee24488e`（`CN=Personal Waketime`），覆盖安装不丢数据的前提成立。
 - 浏览器（2026-11-16，上一会话记录）：375×812 / 360×800 下大类/细分切换、点大类下钻、按层级配色、层级选择器贴标签、睡前时间分配正常，360 宽无横向溢出；未读写真机 `data.json`。
-- 真机（2026-11-16，Redmi Note 12 Turbo / `23049RAD8C`，Android 15，无线调试 `192.168.110.27`）：
+- 真机（2026-11-16，Android 15）：
   - 升级前为 v0.7.0 release（schema 2，不可调试）。同签名覆盖安装 v0.8.0 **debug** 包后、启动前只读读出 **21 周期 / 180 段**，备份到 `docs/backup-from-phone/pre-v080-20261116/`：`before-data.json`（SHA256 `ad2e5138…`）、`before-data.prev.json`（`d7bffacb…`）、`before-timer-state.xml`（`63101c8a…`）。
   - 启动 v0.8.0 触发迁移后回读：schema 2 → **3**、appVersion 0.7.0 → 0.8.0；周期 21 / 段 180 与升级前**逐段 0 缺失、0 变化、0 新增**（比 id/起止/备注/类别/来源）；分类 12 个全保留，仅增补 `parentId: null`，系统分类补固定色。
   - 覆盖安装正式 release 包后再读回：仍 21 周期 / 180 段，与迁移后逐段一致（`after-release-data.json`），分类 12 个不变。

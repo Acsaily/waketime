@@ -78,6 +78,37 @@ beforeEach(() => {
 });
 
 describe('real Capacitor record adapter with simulated plugin filesystem', () => {
+  it('reuses existing native data and backup directories on save', async () => {
+    const { Filesystem } = await import('@capacitor/filesystem');
+    const { createPlatformRecordStore } = await import('../../src/infrastructure/platformStore');
+    const mkdir = vi.spyOn(Filesystem, 'mkdir');
+    const list = vi.spyOn(Filesystem, 'readdir').mockImplementation(async ({ path }) => ({
+      files:
+        path === 'waketime/backups'
+          ? []
+          : [
+              {
+                name: path === '.' ? 'waketime' : 'backups',
+                type: 'directory',
+                size: 0,
+                mtime: 0,
+                uri: path,
+              },
+            ],
+    }));
+    try {
+      fake.files.set('waketime/data.json', JSON.stringify(defaultData()));
+      await createPlatformRecordStore().save(defaultData());
+      await vi.waitFor(() =>
+        expect(fake.calls.some((call) => call.startsWith('write:waketime/backups/'))).toBe(true),
+      );
+      expect(mkdir).not.toHaveBeenCalled();
+    } finally {
+      list.mockRestore();
+      mkdir.mockRestore();
+    }
+  });
+
   it('uses original DATA paths and UTF8, including recovery and serialized saves', async () => {
     const { createPlatformRecordStore } = await import('../../src/infrastructure/platformStore');
     const a = { ...defaultData(), cycles: [cycle([], 'a')] };

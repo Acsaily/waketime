@@ -21,7 +21,15 @@ export default defineConfig({
     baseURL,
     trace: 'on-first-retry',
   },
-  projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+  projects: [
+    {
+      name: 'chromium',
+      use: {
+        ...devices['Desktop Chrome'],
+        ...(env.PW_CHANNEL === 'chrome' ? { channel: 'chrome' } : {}),
+      },
+    },
+  ],
   webServer: {
     command: `npm run build && npm run preview -- --port ${port}`,
     url: baseURL,

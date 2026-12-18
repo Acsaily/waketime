@@ -1,7 +1,17 @@
-import { DAY_MS, sanitizeCycle, type Cycle } from '../modules/time-tracking/index';
+import {
+  DAY_MS,
+  sanitizeCycle,
+  DEFAULT_SLEEP_ANCHOR,
+  parseSleepAnchor,
+  type SleepAnchor,
+  type Cycle,
+} from '../modules/time-tracking/index';
 import {
   completeCategories,
   defaultCategories,
+  defaultValueTiers,
+  parseValueTiers,
+  type ValueTierDefinition,
   isCategoryId,
   parseCategories,
   type CategoryDefinition,
@@ -15,6 +25,8 @@ export interface Settings {
   notificationsEnabled: boolean;
   quickNotes: string[];
   categories: CategoryDefinition[];
+  valueTiers?: ValueTierDefinition[];
+  sleepAnchor?: SleepAnchor;
   /** 分段工具与计次的触感/音效；旧数据没有字段时默认开启。 */
   hapticsEnabled: boolean;
   soundEnabled: boolean;
@@ -35,6 +47,8 @@ export function defaultData(): AppData {
       notificationsEnabled: true,
       quickNotes: ['工作', '吃饭', '休息', '刷手机'],
       categories: defaultCategories(),
+      valueTiers: defaultValueTiers(),
+      sleepAnchor: { ...DEFAULT_SLEEP_ANCHOR },
       hapticsEnabled: true,
       soundEnabled: true,
     },
@@ -65,6 +79,12 @@ function normalize(raw: unknown, now: () => number): AppData {
         ? settings.quickNotes.filter((s): s is string => typeof s === 'string').slice(0, 8)
         : d.settings.quickNotes,
       categories,
+      ...(settings?.valueTiers !== undefined
+        ? { valueTiers: parseValueTiers(settings.valueTiers) ?? defaultValueTiers() }
+        : {}),
+      ...(settings?.sleepAnchor !== undefined
+        ? { sleepAnchor: parseSleepAnchor(settings.sleepAnchor) }
+        : {}),
       hapticsEnabled:
         typeof settings?.hapticsEnabled === 'boolean'
           ? settings.hapticsEnabled

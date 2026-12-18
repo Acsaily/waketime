@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { version } from '../../../package.json';
 import type { AppApi, DeviceInfo } from '../../application/index';
 import { ExportPanel } from './Export';
+import { ValueTierManager } from '../../shared/ui/ValueTierManager';
+import { RepairNotice } from './RepairNotice';
 import {
   categoryConflicts,
   type RestoreBackup,
@@ -162,6 +164,8 @@ export function Settings({ api }: { api: AppApi }) {
 
   return (
     <div className="page" aria-busy={busy}>
+      <RepairNotice api={api} />
+      <ValueTierManager api={api} />
       <div className="section">
         <div className="section-head">
           <span>通知栏计时</span>
@@ -340,6 +344,9 @@ export function Settings({ api }: { api: AppApi }) {
               备份：{pendingRestore.cycles.length} 个周期，{pendingRestore.categories.length}{' '}
               个分类。恢复保留本机通知与常用备注设置；正在使用的原生活动周期不会被备份替换。
             </p>
+            {pendingRestore.valueTiers && (
+              <p className="hint">合并时同 ID 档位沿用本机定义，覆盖时采用备份档位。</p>
+            )}
             {conflicts.map((conflict) => (
               <label className="field" key={conflict.id}>
                 <span>分类定义冲突：{conflict.id}</span>
@@ -356,10 +363,21 @@ export function Settings({ api }: { api: AppApi }) {
                 >
                   <option value="">请选择（会影响这个分类的全部历史显示）</option>
                   <option value="local">
-                    本机：{conflict.local.name} / {conflict.local.archived ? '已停用' : '使用中'}
+                    本机：{conflict.local.name} / {conflict.local.archived ? '已停用' : '使用中'} /{' '}
+                    {data.settings.valueTiers?.find(
+                      (tier) => tier.id === conflict.local.valueTierId,
+                    )?.name ??
+                      conflict.local.valueTierId ??
+                      '自动'}
                   </option>
                   <option value="backup">
-                    备份：{conflict.backup.name} / {conflict.backup.archived ? '已停用' : '使用中'}
+                    备份：{conflict.backup.name} / {conflict.backup.archived ? '已停用' : '使用中'}{' '}
+                    /{' '}
+                    {pendingRestore.valueTiers?.find(
+                      (tier) => tier.id === conflict.backup.valueTierId,
+                    )?.name ??
+                      conflict.backup.valueTierId ??
+                      '自动'}
                   </option>
                 </select>
               </label>

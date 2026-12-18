@@ -1,8 +1,8 @@
 import type { AppData } from '../../src/application/index';
 import type { Cycle, Segment } from '../../src/modules/time-tracking/index';
-import schema1 from './schema-1.json';
-import schema2 from './schema-2.json';
-import schema3 from './schema-3.json';
+import schema1 from './schema-1.json' with { type: 'json' };
+import schema2 from './schema-2.json' with { type: 'json' };
+import schema3 from './schema-3.json' with { type: 'json' };
 
 export const H = 3_600_000;
 export const T = Date.parse('2026-11-09T07:00:00+08:00');

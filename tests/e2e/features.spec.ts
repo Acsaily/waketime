@@ -154,6 +154,7 @@ for (const viewport of [
         (await readRecords(page)).cycles.find((c) => c.id === '2026-11-10')!.session!.segments[0],
       ).toMatchObject({ id: 'g', category: 'daily', note: '合成G' });
       await page.getByRole('tab', { name: '分类管理' }).click();
+      await page.getByRole('button', { name: '细分模块' }).click();
       await noOverflow(page);
       await page.getByRole('button', { name: '收起工作的小标签' }).click();
       await expect(page.getByRole('button', { name: '修改学习颜色' })).toHaveCount(0);

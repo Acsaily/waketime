@@ -185,7 +185,7 @@ function rangeTotals(
   return out;
 }
 
-function rangeSleepMs(
+export function rangeSleepMs(
   dayTotals: Map<string, CategoryDayTotal>,
   startMs: number,
   endMs: number,
@@ -325,7 +325,7 @@ export function buildCategoryPeriod(
 }
 
 /** 未知/已删除父级按大类处理，避免统计丢失。 */
-function rootIdOf(id: string, catalog: CategoryDefinition[]): string {
+export function rootIdOf(id: string, catalog: CategoryDefinition[]): string {
   const cat = catalog.find((c) => c.id === id);
   if (!cat?.parentId) return id;
   const parent = catalog.find((c) => c.id === cat.parentId);

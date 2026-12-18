@@ -1,4 +1,5 @@
 export type { DayMetric, WeekMetric, DriftPoint, WeekStats, MonthCell, MonthView } from './history';
+export { bucketSleepTotals, tierTrend, valueComposition } from './valueComposition';
 export {
   startOfLocalDayMs,
   addLocalDaysMs,

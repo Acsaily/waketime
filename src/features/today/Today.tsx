@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { AppApi } from '../../application/index';
 import { SleepDialog, type SleepFormValue } from './SleepDialog';
+import { SleepAnchorBar } from './SleepAnchorBar';
 import { SegmentEditor } from '../../shared/ui/SegmentEditor';
 import { TodayCategorySummary } from './TodayCategorySummary';
 import { Timeline } from '../../shared/ui/Timeline';
@@ -138,6 +139,7 @@ export function Today({ api }: { api: AppApi }) {
   if (!active) {
     return (
       <div className="page">
+        <SleepAnchorBar api={api} />
         <div className="hero-card empty">
           <div className="hero-title">开启新的一天</div>
           <p className="hint">睡醒后点一下「我现在起床了」，再填昨晚睡了多久，开始记录这一周期。</p>
@@ -163,6 +165,7 @@ export function Today({ api }: { api: AppApi }) {
 
   return (
     <div className="page" aria-busy={busy}>
+      <SleepAnchorBar api={api} wakeAtMs={live!.wakeAtMs} />
       <div className="sleep-card">
         <div className="sleep-head">
           <span>当前周期 · {wakeDateOf(live!.wakeAtMs)} 起床</span>

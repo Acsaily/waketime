@@ -87,7 +87,7 @@ Examples:
   node scripts/verify.mjs check --areas ui --dry-run
   node scripts/verify.mjs strict --areas domain,application,data
   node scripts/verify.mjs property --seed 26092601 --path 12:3
-  node scripts/verify.mjs private --backup E:\\backup\\waketime.json --now 1764000000000 --tz Asia/Shanghai
+  node scripts/verify.mjs private --backup "<absolute-backup-path>" --now 1764000000000 --tz Asia/Shanghai
   node scripts/verify.mjs baseline --check
   node scripts/verify.mjs mumu -- scenario plan nav --adb <MuMu adb.exe> --instance 1 --serial <host:port>
 `;
@@ -216,19 +216,20 @@ function runNpm(label, args, options = {}) {
 }
 
 function nativeEnv() {
-  const jdk = path.join(root, '.toolchain', 'jdk21');
+  const tools = process.env.PERSONAL_SERVER_TOOLCHAIN || path.join(root, '.toolchain');
+  const jdk = path.join(tools, 'jdk21');
   if (!existsSync(jdk)) {
     fail('native JUnit requires .toolchain/jdk21; do not use the system JDK 25');
   }
   const env = { JAVA_HOME: jdk };
-  const sdk = path.join(root, '.toolchain', 'android-sdk');
+  const sdk = path.join(tools, 'android-sdk');
   if (existsSync(sdk)) {
     env.ANDROID_HOME = sdk;
     env.ANDROID_SDK_ROOT = sdk;
   }
-  const gradleHome = path.join(root, '.toolchain', 'gradle-home');
+  const gradleHome = path.join(tools, 'gradle-home');
   if (existsSync(gradleHome)) env.GRADLE_USER_HOME = gradleHome;
-  const prefs = path.join(root, '.toolchain', 'prefs');
+  const prefs = path.join(tools, 'prefs');
   if (existsSync(prefs)) {
     env.JAVA_TOOL_OPTIONS = `-Djava.util.prefs.userRoot=${prefs.replace(/\\/g, '/')}`;
   }
@@ -236,12 +237,14 @@ function nativeEnv() {
 }
 
 function runNative(options) {
-  const gradlew = path.join(root, 'android', isWin ? 'gradlew.bat' : 'gradlew');
+  const gradlew = process.env.GRADLE_DIST
+    ? path.join(process.env.GRADLE_DIST, 'bin', isWin ? 'gradle.bat' : 'gradle')
+    : path.join(root, 'android', isWin ? 'gradlew.bat' : 'gradlew');
   if (!existsSync(gradlew)) fail('android Gradle wrapper is missing');
   execute(
     'native JUnit (:app:testDebugUnitTest)',
     gradlew,
-    [':app:testDebugUnitTest', '--console=plain'],
+    [':app:testDebugUnitTest', '--console=plain', '--no-daemon'],
     {
       cwd: path.join(root, 'android'),
       env: options.dryRun ? {} : nativeEnv(),

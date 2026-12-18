@@ -13,6 +13,7 @@ android/app/release/
 docs/superpowers/.review/
 
 # Playwright artifacts
+.superpowers/
 playwright-report/
 test-results/
 blob-report/
