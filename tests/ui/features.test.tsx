@@ -454,6 +454,35 @@ describe('BL-24 页面联动', () => {
     expect(points()[0]).toHaveAccessibleName(/5h · 睡眠 7h30m$/);
   });
 
+  it('统计吸顶条避开顶部安全区，应用外壳用同高的不透明遮罩保护状态栏', () => {
+    const { container } = render(
+      <style>
+        {readFileSync('src/app/shell.css', 'utf8')}
+        {readFileSync('src/features/statistics/statistics.css', 'utf8')}
+      </style>,
+    );
+    const rules = Array.from(container.querySelector('style')!.sheet!.cssRules);
+    const styleFor = (selector: string) =>
+      rules.find(
+        (rule): rule is CSSStyleRule => 'selectorText' in rule && rule.selectorText === selector,
+      )!.style;
+    const inset = 'var(--safe-area-inset-top, env(safe-area-inset-top, 0px))';
+    const bar = styleFor('.stats-period-bar');
+    expect(bar.position).toBe('sticky');
+    expect(bar.top).toBe(inset);
+    expect(bar.zIndex).toBe('10');
+    expect(bar.paddingTop).toBe('6px');
+    expect(bar.paddingBottom).toBe('5px');
+
+    const mask = styleFor('.app-shell::before');
+    expect(mask.content).toBe('""');
+    expect(mask.position).toBe('fixed');
+    expect(mask.height).toBe(inset);
+    expect(mask.background).toBe('var(--bg)');
+    expect(mask.zIndex).toBe('15');
+    expect(mask.pointerEvents).toBe('none');
+  });
+
   it('吸顶条只放周期、翻页与聚焦，口径紧邻两图，覆盖率只在范围变化时补充', () => {
     const { container } = renderWeek();
     const bar = container.querySelector<HTMLElement>('.stats-period-bar')!;

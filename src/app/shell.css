@@ -6,6 +6,18 @@
   margin: 0 auto;
 }
 
+.app-shell::before {
+  content: '';
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: var(--safe-area-inset-top, env(safe-area-inset-top, 0px));
+  background: var(--bg);
+  z-index: 15;
+  pointer-events: none;
+}
+
 .app-header {
   display: flex;
   align-items: flex-start;

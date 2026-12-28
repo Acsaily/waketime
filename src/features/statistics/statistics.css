@@ -282,13 +282,16 @@ button.value-row {
 
 .stats-period-bar {
   position: sticky;
-  top: 0;
-  z-index: 5;
+  top: var(--safe-area-inset-top, env(safe-area-inset-top, 0px));
+  z-index: 10;
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   align-items: center;
   gap: 3px 6px;
-  padding-block: 3px;
+  margin-inline: -14px;
+  padding-inline: 14px;
+  padding-top: 6px;
+  padding-bottom: 5px;
   background: var(--bg);
   border-bottom: 1px solid var(--line);
 }

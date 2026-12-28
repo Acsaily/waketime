@@ -164,13 +164,17 @@ for (const viewport of [
       await page.getByRole('button', { name: '统计', exact: false }).click();
       await settle(page);
       const bar = page.locator('.stats-period-bar');
-      const checkBar = async (maxHeight: number) => {
+      const checkBar = async (inset: number, height: number) => {
         await expectNoHorizontalOverflow(page);
         const bounds = await bar.evaluate((element) => {
           const rect = element.getBoundingClientRect();
           const buttons = [...element.querySelectorAll('button')];
+          const mask = getComputedStyle(document.querySelector('.app-shell')!, '::before');
           return {
             top: rect.top,
+            left: rect.left,
+            right: rect.right,
+            maskHeight: mask.height,
             height: rect.height,
             overflow: element.scrollWidth - element.clientWidth,
             clickable: buttons.every((button) => {
@@ -183,21 +187,31 @@ for (const viewport of [
             }),
           };
         });
-        expect(bounds.top).toBe(0);
-        expect(bounds.height).toBeLessThanOrEqual(maxHeight);
+        expect(bounds.top).toBe(inset);
+        expect(bounds.maskHeight).toBe(`${inset}px`);
+        expect(bounds.left).toBe(0);
+        expect(bounds.right).toBe(viewport.width);
+        expect(bounds.height).toBe(height);
         expect(bounds.overflow).toBe(0);
         expect(bounds.clickable).toBe(true);
       };
       await page.evaluate(() => window.scrollTo(0, 360));
-      await checkBar(48);
+      await checkBar(0, 50);
+      await page.evaluate(() => {
+        window.scrollTo(0, 0);
+        document.documentElement.style.setProperty('--safe-area-inset-top', '41px');
+      });
+      await expect(bar).toHaveCSS('height', '50px');
+      await page.evaluate(() => window.scrollTo(0, 360));
+      await checkBar(41, 50);
       await page.getByRole('button', { name: /高价值产出色块/ }).click();
       await page.getByRole('button', { name: '单分类', exact: true }).click();
       for (const mode of ['月', '年', '周']) {
         await bar.getByRole('button', { name: mode, exact: true }).click();
-        await checkBar(82);
+        await checkBar(41, 87);
       }
       await bar.getByRole('button', { name: /×$/ }).click();
-      await checkBar(48);
+      await checkBar(41, 50);
       await page.getByRole('button', { name: '选择分类分配…' }).click();
       await expect(page.getByRole('dialog')).toBeVisible();
       const overlay = await bar.evaluate((element) => {
