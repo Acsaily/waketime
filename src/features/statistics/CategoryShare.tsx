@@ -1,6 +1,13 @@
 import { categoryColor, categoryName } from '../../modules/classification/index';
 import { Options } from '../../shared/ui/PeriodControls';
-import { coverage, difference, display, views, type BoardControls } from './boardControls';
+import {
+  comparisonCoverage,
+  coverage,
+  difference,
+  display,
+  views,
+  type BoardControls,
+} from './boardControls';
 import type { Board } from '../../modules/analytics/index';
 import type { ReactNode } from 'react';
 
@@ -94,6 +101,7 @@ export function CategoryShare({
   previous,
 }: BoardControls & { previous: string }) {
   const { share } = preferences;
+  const priorCoverage = comparisonCoverage(board);
   const parent = level === 'child' && focus.category?.level === 'parent' ? focus.category.id : null;
   const color = (id: string) => categoryColor(id, settings.categories);
   const pick = (id: string) => {
@@ -124,7 +132,7 @@ export function CategoryShare({
               ? '大类占比'
               : '细分占比'}
         </span>
-        <small className="muted">{coverage(board.whole)}</small>
+        {focus.slot && <small className="muted">{coverage(board.whole)}</small>}
       </div>
       <Options
         label="分类视角"
@@ -150,8 +158,6 @@ export function CategoryShare({
             占比按所列分类合计计算。
             <br />
             点击大类查看细分。
-            <br />
-            {previous} {coverage(board.before)}
           </p>
         </div>
       )}
@@ -165,7 +171,8 @@ export function CategoryShare({
       )}
       {share === 'delta' && (
         <p className="tiny">
-          较{previous} · {coverage(board.before)} · 由增加到减少
+          较{previous}
+          {priorCoverage && ` · ${priorCoverage}`} · 由增加到减少
         </p>
       )}
       {!rows.length && <p className="hint">这个范围没有分类记录。</p>}

@@ -317,9 +317,11 @@ export function buildBoard(
         (level === 'parent' ? root(focus.category.id) === row.id : inCategory(row.id)),
     };
   });
+  const previousCoverage = focus.slot ? sample(previous) : before;
   return {
     whole,
     before,
+    previousCoverage,
     current,
     composition,
     layers,

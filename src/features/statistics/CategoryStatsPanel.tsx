@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { formatDateShort, type CategoryPeriod } from '../../modules/analytics/index';
+import { formatDateShort, measureValue, type CategoryPeriod } from '../../modules/analytics/index';
 import { formatClock, formatHuman, type Segment } from '../../modules/time-tracking/index';
-import { coverage, type BoardControls } from './boardControls';
+import { Options } from '../../shared/ui/PeriodControls';
+import { coverage, difference, display, type BoardControls } from './boardControls';
 import { ValueComposition } from './ValueComposition';
 import { TimeTrend } from './TimeTrend';
 import { CategoryShare } from './CategoryShare';
@@ -27,7 +28,7 @@ function PendingCard({ pending, busy, onAllocate, onEditPending }: PendingProps)
       <div className="section-head">
         <span>睡前时间待分配</span>
         <span className="small muted">
-          {formatHuman(pending.reduce((sum, row) => sum + duration(row.segment), 0))}
+          跨全部周期 · {formatHuman(pending.reduce((sum, row) => sum + duration(row.segment), 0))}
         </span>
       </div>
       <p className="hint">
@@ -67,12 +68,22 @@ export function CategoryStatsPanel({
   ...pending
 }: PendingProps & { period: CategoryPeriod; controls: BoardControls }) {
   const [open, setOpen] = useState(false);
-  const { board } = controls;
+  const { board, measure, setMeasure } = controls;
   const awake = period.totalMs + period.sleepMs;
   const ratio = awake ? Math.round((100 * period.totalMs) / awake) : null;
-  const old = board.before.full - (board.before.totals.sleep ?? 0);
-  const previous = controls.focus.slot ? period.previousTotalMs : old;
-  const delta = previous ? Math.round((100 * (period.totalMs - previous)) / previous) : null;
+  const title = { total: '总清醒时间', average: '日均清醒时间', share: '清醒时间占比' }[measure];
+  const current = measureValue(period.totalMs, board.coverage, measure);
+  const prior = board.previousCoverage;
+  const previous = measureValue(prior.full - (prior.totals.sleep ?? 0), prior, measure);
+  const delta = current !== null && previous !== null ? current - previous : null;
+  const change =
+    delta === null
+      ? '—'
+      : measure === 'share'
+        ? difference(delta, measure)
+        : previous
+          ? `${delta >= 0 ? '↑' : '↓'}${Math.round((100 * Math.abs(delta)) / previous)}%`
+          : '—';
   return (
     <>
       <section
@@ -80,7 +91,7 @@ export function CategoryStatsPanel({
         role="button"
         tabIndex={0}
         aria-expanded={open}
-        aria-label="总清醒时间，点击展开睡眠时间与清醒睡眠比例"
+        aria-label={`${title}，点击${open ? '收起' : '展开'}睡眠时间与清醒睡眠比例`}
         onClick={() => setOpen(!open)}
         onKeyDown={(event) => {
           if (event.key === 'Enter' || event.key === ' ') {
@@ -92,16 +103,17 @@ export function CategoryStatsPanel({
         <div className="stats-total-row">
           <div>
             <p className="tiny">
-              总清醒时间 <em className="stats-expand-hint">{open ? '收起' : '展开'}</em>
+              {title} <em className="stats-expand-hint">{open ? '收起' : '展开'}</em>
             </p>
-            <p className="stats-total">{awake ? formatHuman(period.totalMs) : '—'}</p>
+            <p className="stats-total">{display(current, measure)}</p>
+            {measure !== 'total' && (
+              <span className="tiny">本期合计 {awake ? formatHuman(period.totalMs) : '—'}</span>
+            )}
           </div>
           <div className="stats-total-side">
-            <span>{coverage(board.coverage)}</span>
+            <span>{coverage(board.coverage)} · 空白日不计</span>
             <span>
-              {delta === null || !awake
-                ? `${period.prevLabel} · —`
-                : `较${period.prevLabel} ${delta >= 0 ? '↑' : '↓'}${Math.abs(delta)}%`}
+              {change === '—' ? `${period.prevLabel} · —` : `较${period.prevLabel} ${change}`}
             </span>
             <span className="stats-expand-caret" aria-hidden="true">
               {open ? '▴' : '▾'}
@@ -131,9 +143,15 @@ export function CategoryStatsPanel({
         </p>
       </section>
       <ValueComposition {...controls} previous={period.prevLabel} />
+      <Options
+        label="数值口径"
+        options={{ total: '合计', average: '日均', share: '占比%' }}
+        value={measure}
+        onChange={setMeasure}
+      />
       <TimeTrend {...controls} />
-      {pending.pending.length > 0 && <PendingCard {...pending} />}
       <CategoryShare {...controls} previous={period.prevLabel} />
+      {pending.pending.length > 0 && <PendingCard {...pending} />}
     </>
   );
 }

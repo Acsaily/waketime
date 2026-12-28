@@ -138,7 +138,7 @@ for (const viewport of [
     test('statistics expand, drill down, allocate and manage categories', async ({ page }) => {
       await openApp(page);
       await page.getByRole('button', { name: '统计', exact: false }).click();
-      const total = page.getByRole('button', { name: /总清醒时间，点击展开/ });
+      const total = page.getByRole('button', { name: /总清醒时间，点击(展开|收起)/ });
       await total.click();
       await expect(total).toHaveAttribute('aria-expanded', 'true');
       await expect(page.getByText('总睡眠时间', { exact: true })).toBeVisible();
@@ -154,6 +154,10 @@ for (const viewport of [
       await page.getByRole('button', { name: '单分类', exact: true }).click();
       await noOverflow(page);
       await page.getByRole('button', { name: '选择分类分配…' }).click();
+      await expect(page.getByRole('dialog', { name: '分配睡前时间' })).toBeVisible();
+      expect(
+        await page.evaluate(() => document.elementFromPoint(innerWidth / 2, 20)?.className),
+      ).toBe('sheet-mask');
       await page.getByRole('dialog').getByRole('button', { name: /日常/ }).click();
       await page.getByRole('button', { name: '确认分配' }).click();
       await expect(page.getByText('已把这段睡前时间分配到「日常」')).toBeVisible();

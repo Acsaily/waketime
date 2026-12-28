@@ -3,7 +3,7 @@ import type { AppApi } from '../../application/index';
 import type { Cycle, Segment } from '../../modules/time-tracking/index';
 import type { CategoryId } from '../../modules/classification/index';
 import { categoryOf } from '../../modules/time-tracking/index';
-import { PRE_SLEEP_CATEGORY } from '../../modules/classification/index';
+import { categoryName, PRE_SLEEP_CATEGORY } from '../../modules/classification/index';
 import {
   buildCategoryDayTotals,
   buildCategoryPeriod,
@@ -14,7 +14,6 @@ import {
   type StatsLevel,
   type StatsMode,
   type BoardFocus,
-  type Grain,
   type Measure,
 } from '../../modules/analytics/index';
 import { buildDayMetrics, formatDateShort } from '../../modules/analytics/index';
@@ -24,8 +23,8 @@ import { ValueTierManager } from '../../shared/ui/ValueTierManager';
 import { SegmentEditor } from '../../shared/ui/SegmentEditor';
 import { CategoryPicker } from '../../shared/ui/CategoryPicker';
 import { Sheet } from '../../shared/ui/Sheet';
-import { Granularity, Options } from '../../shared/ui/PeriodControls';
-import { defaults, coverage, type Preferences } from './boardControls';
+import type { StatsGrain } from '../../shared/ui/PeriodControls';
+import { defaults, type Preferences } from './boardControls';
 
 type Panel = 'stats' | 'manage';
 
@@ -50,7 +49,7 @@ export function Stats({
   const [anchor, setAnchor] = useState(nowMinute);
   const [preferences, setPreferences] = useState(() => storage?.read() ?? defaults);
   const [measure, setMeasure] = useState<Measure>('total');
-  const [grain, setGrain] = useState<Grain>('day');
+  const [grain, setGrain] = useState<StatsGrain>('day');
   const [focus, setFocus] = useState<BoardFocus>({});
   const [level, setLevel] = useState<StatsLevel>('parent');
   const [allocating, setAllocating] = useState<PendingSegmentRow | null>(null);
@@ -146,11 +145,15 @@ export function Stats({
     setAnchor(date);
     setFocus({ ...focus, slot: undefined });
   };
+  const changeGrain = (next: StatsGrain) => {
+    if (next === grain) return;
+    setGrain(next);
+    setFocus({ ...focus, slot: undefined });
+  };
   const choose = (patch: Partial<Preferences>) => {
     const next = { ...preferences, ...patch };
     setPreferences(next);
     storage?.write(next);
-    if (patch.value && patch.value !== 'board' && grain === 'board') setGrain('month');
   };
   const select = (next: BoardFocus, nextLevel: StatsLevel = level) => {
     setFocus(next);
@@ -159,7 +162,7 @@ export function Stats({
   const focusName = [
     focus.tier !== undefined &&
       (board.composition.rows.find((item) => item.id === focus.tier)?.name ?? '未映射'),
-    focus.category && data.settings.categories.find((item) => item.id === focus.category?.id)?.name,
+    focus.category && categoryName(focus.category.id, data.settings.categories),
     focus.slot?.label,
   ]
     .filter(Boolean)
@@ -285,35 +288,14 @@ export function Stats({
                   ›
                 </button>
               </div>
-              <Granularity
-                mode={mode}
-                grain={grain}
-                onChange={(next) => {
-                  navigate(anchor);
-                  setGrain(next);
-                  if (next === 'board') choose({ value: 'board' });
-                }}
-              />
-              <Options
-                label="数值口径"
-                options={{ total: '合计', average: '日均', share: '占比%' }}
-                value={measure}
-                onChange={setMeasure}
-              />
-              <div className="board-caption">
-                <span>{coverage(board.coverage)} · 空白日不计</span>
-                {focusName && (
-                  <button className="chip" onClick={() => select({}, 'parent')}>
-                    {focusName} ×
-                  </button>
-                )}
-              </div>
-              {grain === 'week' && (
-                <small className="muted">
-                  {mode === 'month'
-                    ? '按月内有记录的天数计算每周日均'
-                    : '按周一分组，跨年不足 4 天并入年内相邻周'}
-                </small>
+              {focusName && (
+                <button
+                  type="button"
+                  className="chip stats-focus"
+                  onClick={() => select({}, 'parent')}
+                >
+                  <span>{focusName}</span> ×
+                </button>
               )}
             </div>
 
@@ -331,9 +313,11 @@ export function Stats({
                   select,
                   level,
                   measure,
+                  setMeasure,
                   preferences,
                   choose,
                   settings: data.settings,
+                  granularity: { mode, grain, onChange: changeGrain },
                 }}
                 pending={pending}
                 busy={busy}

@@ -1,6 +1,13 @@
 import { categoryColor } from '../../modules/classification/index';
-import { Options } from '../../shared/ui/PeriodControls';
-import { coverage, display, difference, views, type BoardControls } from './boardControls';
+import { Granularity, Options } from '../../shared/ui/PeriodControls';
+import {
+  comparisonCoverage,
+  coverage,
+  display,
+  difference,
+  views,
+  type BoardControls,
+} from './boardControls';
 import { SeriesChart } from './TimeTrend';
 
 export function ValueComposition(controls: BoardControls & { previous: string }) {
@@ -18,6 +25,7 @@ export function ValueComposition(controls: BoardControls & { previous: string })
       ? select({ tier: focus.tier === id ? undefined : id, slot: focus.slot }, 'parent')
       : select({ category: { id, level: 'parent' }, slot: focus.slot }, 'child');
   const summary = board.whole;
+  const priorCoverage = comparisonCoverage(board);
   return (
     <section className="section value-chart" aria-label="时间价值构成">
       <button className="section-head value-heading" onClick={() => select({}, 'parent')}>
@@ -38,26 +46,34 @@ export function ValueComposition(controls: BoardControls & { previous: string })
           onChange={(next) => choose({ layer: next })}
         />
       )}
-      <div className="board-caption">
-        <span>
-          {focus.slot?.label} {coverage(summary)}
-        </span>
-        <span>
-          {previous} {coverage(board.before)}
-        </span>
-      </div>
+      {(focus.slot || priorCoverage) && (
+        <div className="board-caption">
+          {focus.slot && (
+            <span>
+              {focus.slot.label} · {coverage(summary)}
+            </span>
+          )}
+          {priorCoverage && (
+            <span>
+              {previous} · {priorCoverage}
+            </span>
+          )}
+        </div>
+      )}
+      {summary.days > 0 && (
+        <div className="value-summary">
+          <b>{display(summary.full / summary.days)}</b>日均 · 清醒与睡眠合计 {display(summary.full)}
+        </div>
+      )}
+      {value === 'trend' && <Granularity {...controls.granularity} />}
       {!summary.days ? (
         <p className="hint">这段时间还没有记录。</p>
       ) : (
         <>
-          <div className="value-summary">
-            <b>{display(summary.full / summary.days)}</b>日均 · 清醒与睡眠合计{' '}
-            {display(summary.full)}
-          </div>
           {value === 'trend' && (
             <SeriesChart controls={controls} kind="composition" dimension="tier" />
           )}
-          {value === 'split' && (
+          {value === 'split' && focus.slot && (
             <div className="board-caption">
               <span>工作日 · {coverage(board.weekdays)}</span>
               <span>周末 · {coverage(board.weekends)}</span>
@@ -88,15 +104,20 @@ export function ValueComposition(controls: BoardControls & { previous: string })
                 .map((row) => (
                   <button
                     key={row.id}
-                    className="value-row layer-label"
+                    className={`value-row layer-label${measure === 'share' ? ' share-only' : ''}`}
                     aria-pressed={row.selected}
-                    aria-label={`${row.name} ${display(row.value, measure)} ${row.percent}%`}
+                    aria-label={`${row.name} ${display(row.value, measure)}${measure === 'share' ? '' : ` ${row.percent}%`}`}
                     onClick={() => pick(row.id)}
                   >
                     <i style={{ background: row.color }} />
                     <span>{row.name}</span>
                     <strong>{display(row.value, measure)}</strong>
-                    <b>{row.percent}%</b>
+                    {measure !== 'share' && <b>{row.percent}%</b>}
+                    {measure === 'share' && value !== 'delta' && (
+                      <small>
+                        合计 {display(row.ms)} · 日均 {display(row.average)}
+                      </small>
+                    )}
                     {value === 'split' ? (
                       <div className="split-comparison">
                         {[row.work, row.rest].map((amount, index) => (
@@ -122,9 +143,11 @@ export function ValueComposition(controls: BoardControls & { previous: string })
                         />
                       </small>
                     ) : (
-                      <small>
-                        日均 {display(row.average)} · 较{previous} {difference(row.avgDelta)}
-                      </small>
+                      measure !== 'share' && (
+                        <small>
+                          日均 {display(row.average)} · 较{previous} {difference(row.avgDelta)}
+                        </small>
+                      )
                     )}
                   </button>
                 ))}

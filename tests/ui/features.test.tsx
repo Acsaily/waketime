@@ -250,7 +250,7 @@ describe('BL-24 页面联动', () => {
     api.data.cycles = [recordedDay(1, 8, ['work', hours - 8])];
     render(<Stats api={{ ...api, now: january(7), live: null }} />);
     choose('统计周期', '年');
-    choose('展示粒度', '全年分层色板');
+    expect(screen.queryByRole('button', { name: '全年分层色板' })).toBeNull();
     const chart = within(screen.getByRole('region', { name: '时间价值构成' }));
     expect(chart.getByText(/日均 · 清醒与睡眠合计/)).toHaveTextContent(
       `${hours}h日均 · 清醒与睡眠合计 ${hours}h`,
@@ -341,7 +341,7 @@ describe('BL-24 页面联动', () => {
       '较上周同期 −2h',
     );
     choose('数值口径', '占比%');
-    expect(chart.getByRole('button', { name: '高价值产出 16.0% 16%' })).toHaveTextContent(
+    expect(chart.getByRole('button', { name: '高价值产出 16.0%' })).toHaveTextContent(
       '+12.4 个百分点',
     );
     choose('价值视角', '24h 分层色板');
@@ -425,7 +425,7 @@ describe('BL-24 页面联动', () => {
     expect(group('分类合计趋势时间轴').queryByRole('button', { pressed: true })).toBeNull();
   });
 
-  it('月年粒度实际改变柱数和均值，全年色板强制返回分层视角', () => {
+  it('月年粒度改变柱数和均值，年粒度与价值视角相互独立', () => {
     renderWeek();
     const points = () => group('分类合计趋势时间轴').getAllByRole('button');
     choose('统计周期', '月');
@@ -436,16 +436,179 @@ describe('BL-24 页面联动', () => {
     choose('统计周期', '年');
     expect(points()).toHaveLength(12);
     expect(points()[0]).toHaveAccessibleName(/10h · 睡眠 15h$/);
+    expect(
+      group('展示粒度')
+        .getAllByRole('button')
+        .map((button) => button.textContent),
+    ).toEqual(['按月', '按周']);
     choose('展示粒度', '按周');
     expect(points()).toHaveLength(52);
     choose('价值视角', '工作日 vs 周末');
-    choose('展示粒度', '全年分层色板');
+    expect(points()).toHaveLength(52);
+    choose('展示粒度', '按月');
     expect(group('价值视角').getByRole('button', { pressed: true })).toHaveTextContent(
-      '24h 分层色板',
+      '工作日 vs 周末',
     );
     expect(points()).toHaveLength(12);
     choose('数值口径', '日均');
     expect(points()[0]).toHaveAccessibleName(/5h · 睡眠 7h30m$/);
+  });
+
+  it('吸顶条只放周期、翻页与聚焦，口径紧邻两图，覆盖率只在范围变化时补充', () => {
+    const { container } = renderWeek();
+    const bar = container.querySelector<HTMLElement>('.stats-period-bar')!;
+    const chart = screen.getByRole('region', { name: '时间价值构成' });
+    const trend = screen.getByRole('region', { name: '时间趋势' });
+    const measure = screen.getByRole('group', { name: '数值口径' });
+    expect(chart.nextElementSibling).toBe(measure);
+    expect(measure.nextElementSibling).toBe(trend);
+    expect(
+      within(bar)
+        .getAllByRole('button')
+        .map((button) => button.textContent),
+    ).toEqual(['周', '月', '年', '‹', '回本期', '›']);
+    expect(bar).not.toHaveTextContent('已记录');
+    expect(screen.queryByText('按天')).toBeNull();
+    expect(screen.getAllByText(/已记录/)).toHaveLength(1);
+    expect(container.querySelector('.stats-overview')).toHaveTextContent(
+      '已记录 2 / 7 天 · 空白日不计',
+    );
+    fireEvent.click(group('分类合计趋势时间轴').getAllByRole('button')[0]);
+    expect(chart).toHaveTextContent('1/1 · 已记录 1 / 1 天');
+    expect(container.querySelector('.stats-share')).toHaveTextContent('已记录 1 / 1 天');
+    fireEvent.click(within(bar).getByRole('button', { name: '1/1 ×' }));
+    expect(screen.getAllByText(/已记录/)).toHaveLength(1);
+    choose('统计周期', '月');
+    expect(chart).toHaveTextContent('上月同期 · 已记录 0 / 7 天');
+    expect(trend).not.toHaveTextContent('已记录');
+    expect(container.querySelector('.stats-share')).not.toHaveTextContent('已记录');
+  });
+
+  it('两图共享粒度，重复点选保留时间槽，切换粒度只清时间槽', () => {
+    renderWeek();
+    const chart = screen.getByRole('region', { name: '时间价值构成' });
+    const trend = screen.getByRole('region', { name: '时间趋势' });
+    const grain = (region: HTMLElement) =>
+      within(within(region).getByRole('group', { name: '展示粒度' }));
+    choose('价值视角', '价值趋势堆叠');
+    expect(screen.queryByRole('group', { name: '展示粒度' })).toBeNull();
+    choose('统计周期', '月');
+    fireEvent.click(grain(chart).getByRole('button', { name: '按周均' }));
+    expect(grain(trend).getByRole('button', { pressed: true })).toHaveTextContent('按周均');
+    const axis = () => group('价值趋势堆叠时间轴');
+    expect(axis().getAllByRole('button')).toHaveLength(5);
+    fireEvent.click(axis().getAllByRole('button')[0]);
+    fireEvent.click(within(chart).getByRole('button', { name: /^高价值产出 / }));
+    for (const region of [trend, chart]) {
+      fireEvent.click(grain(region).getByRole('button', { name: '按周均' }));
+      expect(axis().getByRole('button', { pressed: true })).toHaveAccessibleName(/^1\/1–1\/7 /);
+    }
+    fireEvent.click(grain(trend).getByRole('button', { name: '按天' }));
+    expect(grain(chart).getByRole('button', { pressed: true })).toHaveTextContent('按天');
+    expect(axis().getAllByRole('button')).toHaveLength(31);
+    expect(axis().queryByRole('button', { pressed: true })).toBeNull();
+    expect(screen.getByRole('button', { name: '高价值产出 ×' })).toBeVisible();
+    choose('统计周期', '年');
+    fireEvent.click(grain(chart).getByRole('button', { name: '按周' }));
+    expect(grain(trend).getByRole('button', { pressed: true })).toHaveTextContent('按周');
+    choose('价值视角', '24h 分层色板');
+    expect(within(chart).queryByRole('group', { name: '展示粒度' })).toBeNull();
+    expect(group('展示粒度').getByRole('button', { pressed: true })).toHaveTextContent('按周');
+  });
+
+  it('点色块原地展开档内大类，全部分类同时退出档位和分类聚焦', () => {
+    renderWeek();
+    const trend = screen.getByRole('region', { name: '时间趋势' });
+    const scroll = vi.fn();
+    Object.defineProperty(trend, 'scrollIntoView', { value: scroll });
+    const all = group('趋势展示方式').getByRole('button', { name: '全部分类' });
+    const single = group('趋势展示方式').getByRole('button', { name: '单分类' });
+    expect(all).toHaveClass('active');
+    fireEvent.click(screen.getByRole('button', { name: '高价值产出色块 16%' }));
+    expect(scroll).not.toHaveBeenCalled();
+    expect(screen.getByText('档位内大类占比')).toBeVisible();
+    expect(trend).toHaveTextContent('聚焦档位 · 高价值产出');
+    expect(all).not.toHaveClass('active');
+    expect(single).not.toHaveClass('active');
+    fireEvent.click(single);
+    expect(single).toHaveClass('active');
+    expect(screen.getByRole('button', { name: '高价值产出 · 工作 ×' })).toBeVisible();
+    fireEvent.click(all);
+    expect(all).toHaveClass('active');
+    expect(single).not.toHaveClass('active');
+    expect(screen.queryByText('档位内大类占比')).toBeNull();
+    expect(screen.queryByRole('button', { name: /×$/ })).toBeNull();
+    expect(screen.getByText('所列合计').parentElement).toHaveTextContent('10h');
+  });
+
+  it('占比行的可见文字和无障碍名称只读一次百分比，副行保留时长或环比', () => {
+    renderWeek();
+    choose('数值口径', '占比%');
+    const chart = within(screen.getByRole('region', { name: '时间价值构成' }));
+    for (const view of ['24h 分层色板', '价值趋势堆叠', '工作日 vs 周末', '上期环比 Δ']) {
+      choose('价值视角', view);
+      const row = chart.getByRole('button', { name: '高价值产出 16.0%' });
+      expect(row.textContent?.match(/%/g)).toHaveLength(1);
+      expect(row).toHaveTextContent(view === '上期环比 Δ' ? '+12.4 个百分点' : '合计 4h · 日均 2h');
+    }
+  });
+
+  it('总览随口径切换，日均只除以记录日，选中时间槽不改变整期基数', () => {
+    const { container } = renderWeek();
+    const overview = container.querySelector('.stats-overview');
+    const total = container.querySelector('.stats-total');
+    expect(total).toHaveTextContent(/^10h$/);
+    choose('数值口径', '日均');
+    expect(overview).toHaveTextContent('日均清醒时间');
+    expect(total).toHaveTextContent(/^5h$/);
+    expect(overview).toHaveTextContent('本期合计 10h');
+    expect(overview).toHaveTextContent('较上周同期 ↓17%');
+    fireEvent.click(group('分类合计趋势时间轴').getAllByRole('button')[0]);
+    expect(total).toHaveTextContent(/^5h$/);
+    expect(overview).toHaveTextContent('较上周同期 ↓17%');
+    choose('数值口径', '占比%');
+    expect(total).toHaveTextContent(/^40\.0%$/);
+    expect(overview).toHaveTextContent('较上周同期 −2.9 个百分点');
+    choose('数值口径', '合计');
+    expect(total).toHaveTextContent(/^10h$/);
+  });
+
+  it('合计下仅实际使用日均的趋势显示提醒', () => {
+    renderWeek();
+    const trend = within(screen.getByRole('region', { name: '时间趋势' }));
+    const notice = () => trend.queryByText('当前视角按日均显示');
+    expect(notice()).toBeNull();
+    for (const view of ['7 日滚动均值', '星期分布']) {
+      choose('趋势视角', view);
+      expect(notice()).toBeVisible();
+      choose('数值口径', '占比%');
+      expect(notice()).toBeNull();
+      choose('数值口径', '合计');
+    }
+    choose('趋势视角', '堆叠柱');
+    choose('统计周期', '月');
+    choose('展示粒度', '按周均');
+    expect(notice()).toBeVisible();
+    choose('数值口径', '日均');
+    expect(notice()).toBeNull();
+    choose('数值口径', '合计');
+    choose('趋势视角', '累计曲线');
+    expect(notice()).toBeNull();
+    expect(group('分类合计趋势时间轴').getAllByRole('button')[0]).toHaveAccessibleName(
+      /10h · 睡眠 15h$/,
+    );
+  });
+
+  it('跨全部周期的待分配卡紧随大类占比，保留上周的分配入口', () => {
+    const { api } = fakeApi();
+    api.data.cycles = [recordedDay(0, 8, ['pre-sleep', 2]), recordedDay(1, 8, ['work', 4])];
+    const { container } = render(<Stats api={{ ...api, live: null, now: january(7) }} />);
+    const pending = container.querySelector('.stats-pending')!;
+    expect(container.querySelector('.stats-trend + .stats-share + .stats-pending')).toBe(pending);
+    expect(pending.nextElementSibling).toBeNull();
+    expect(pending).toHaveTextContent('跨全部周期 · 2h');
+    fireEvent.click(screen.getByRole('button', { name: '选择分类分配…' }));
+    expect(screen.getByRole('dialog', { name: '分配睡前时间' })).toBeVisible();
   });
 
   it('历史键盘导航依次经过周、月、年、日历并回到周趋势', () => {

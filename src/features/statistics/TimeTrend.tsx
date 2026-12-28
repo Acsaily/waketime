@@ -1,11 +1,10 @@
-import { useLayoutEffect, useRef } from 'react';
 import {
   axisLabel,
   type Board,
   type Dimension,
   type TimeSlot,
 } from '../../modules/analytics/index';
-import { Options } from '../../shared/ui/PeriodControls';
+import { Granularity, Options } from '../../shared/ui/PeriodControls';
 import { coverage, display, views, type BoardControls, type Preferences } from './boardControls';
 
 type Point = ReturnType<Board['series']>[number];
@@ -71,6 +70,9 @@ export function SeriesChart({
         : '分类合计趋势';
   return (
     <>
+      {controls.measure === 'total' && points[0].unit === 'average' && (
+        <p className="tiny">当前视角按日均显示</p>
+      )}
       <div className="stats-chart">
         <div className="stats-chart-grid" aria-hidden="true">
           <i />
@@ -248,29 +250,33 @@ function TierTrendChart({ controls, name }: { controls: BoardControls; name: str
 }
 
 export function TimeTrend(controls: BoardControls) {
-  const { board, focus, select, preferences, choose, level } = controls;
+  const { board, focus, select, preferences, choose, level, granularity } = controls;
   const { trend, color } = preferences;
   const focused = board.composition.rows.find((item) => item.id === focus.tier);
-  const ref = useRef<HTMLElement>(null);
-  useLayoutEffect(() => {
-    if (focus.tier !== undefined) ref.current?.scrollIntoView?.({ block: 'nearest' });
-  }, [focus.tier]);
+  const all = !focus.category && focus.tier === undefined;
   const pick = (id: string) => select({ ...focus, category: { id, level } }, level);
   return (
-    <section className="section stats-trend" ref={ref}>
+    <section className="section stats-trend" aria-label="时间趋势">
       <div className="section-head">
         <span>时间趋势</span>
-        <small className="muted">{coverage(board.coverage)}</small>
+        {focus.tier !== undefined && !focus.category && (
+          <small className="muted">聚焦档位 · {focused?.name ?? '未映射'}</small>
+        )}
       </div>
       <Options
         label="趋势视角"
         options={views.trend}
         value={trend}
         onChange={(next) => {
+          if (next === trend) return;
           choose({ trend: next });
           if (next === 'weekday' || trend === 'weekday') select({ ...focus, slot: undefined });
         }}
       />
+      <Granularity {...granularity} />
+      {granularity.mode === 'year' && granularity.grain === 'week' && trend !== 'weekday' && (
+        <p className="tiny">按周一分组，跨年不足 4 天并入年内相邻周</p>
+      )}
       {trend === 'bars' && (
         <Options
           label="趋势着色"
@@ -281,13 +287,15 @@ export function TimeTrend(controls: BoardControls) {
       )}
       <div className="stats-view-toggle" role="group" aria-label="趋势展示方式">
         <button
-          className={!focus.category ? 'active' : ''}
-          onClick={() => select({ ...focus, category: undefined }, 'parent')}
+          className={all ? 'active' : ''}
+          aria-pressed={all}
+          onClick={() => select({ slot: focus.slot }, 'parent')}
         >
           全部分类
         </button>
         <button
           className={focus.category ? 'active' : ''}
+          aria-pressed={!!focus.category}
           disabled={!board.shares.length}
           onClick={() => pick(board.shares[0].id)}
         >

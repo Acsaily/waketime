@@ -159,6 +159,57 @@ for (const viewport of [
       });
     });
 
+    test('stats sticky controls stay compact and clickable above the charts', async ({ page }) => {
+      await openApp(page);
+      await page.getByRole('button', { name: '统计', exact: false }).click();
+      await settle(page);
+      const bar = page.locator('.stats-period-bar');
+      const checkBar = async (maxHeight: number) => {
+        await expectNoHorizontalOverflow(page);
+        const bounds = await bar.evaluate((element) => {
+          const rect = element.getBoundingClientRect();
+          const buttons = [...element.querySelectorAll('button')];
+          return {
+            top: rect.top,
+            height: rect.height,
+            overflow: element.scrollWidth - element.clientWidth,
+            clickable: buttons.every((button) => {
+              const box = button.getBoundingClientRect();
+              const hit = document.elementFromPoint(
+                box.left + box.width / 2,
+                box.top + box.height / 2,
+              );
+              return box.left >= rect.left && box.right <= rect.right && button.contains(hit);
+            }),
+          };
+        });
+        expect(bounds.top).toBe(0);
+        expect(bounds.height).toBeLessThanOrEqual(maxHeight);
+        expect(bounds.overflow).toBe(0);
+        expect(bounds.clickable).toBe(true);
+      };
+      await page.evaluate(() => window.scrollTo(0, 360));
+      await checkBar(48);
+      await page.getByRole('button', { name: /高价值产出色块/ }).click();
+      await page.getByRole('button', { name: '单分类', exact: true }).click();
+      for (const mode of ['月', '年', '周']) {
+        await bar.getByRole('button', { name: mode, exact: true }).click();
+        await checkBar(82);
+      }
+      await bar.getByRole('button', { name: /×$/ }).click();
+      await checkBar(48);
+      await page.getByRole('button', { name: '选择分类分配…' }).click();
+      await expect(page.getByRole('dialog')).toBeVisible();
+      const overlay = await bar.evaluate((element) => {
+        const mask = document.querySelector('.sheet-mask')!;
+        return {
+          above: Number(getComputedStyle(mask).zIndex) > Number(getComputedStyle(element).zIndex),
+          hit: mask.contains(document.elementFromPoint(innerWidth / 2, 20)),
+        };
+      });
+      expect(overlay).toEqual({ above: true, hit: true });
+    });
+
     test('empty stats card uses the same panel gap', async ({ page }) => {
       await page.clock.setFixedTime(fixedNow);
       await page.addInitScript(

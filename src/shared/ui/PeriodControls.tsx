@@ -22,30 +22,50 @@ export function Options<Key extends string>({
   );
 }
 
-export function Granularity({
-  mode,
-  grain,
-  onChange,
-  history = false,
-}: {
+export type StatsGrain = Exclude<Grain, 'board'>;
+export interface StatsGranularity {
+  mode: StatsMode;
+  grain: StatsGrain;
+  onChange: (grain: StatsGrain) => void;
+  history?: false;
+}
+
+type HistoryGranularity = {
   mode: StatsMode;
   grain: Grain;
   onChange: (grain: Grain) => void;
-  history?: boolean;
-}) {
-  if (mode === 'week') return <span className="small muted">按天</span>;
-  return mode === 'month' ? (
+  history: true;
+};
+
+export function Granularity(props: StatsGranularity | HistoryGranularity) {
+  const { mode, grain, onChange } = props;
+  if (mode === 'week') return props.history ? <span className="small muted">按天</span> : null;
+  if (mode === 'month') {
+    return (
+      <Options
+        label="展示粒度"
+        options={{ day: '按天', week: '按周均' }}
+        value={grain === 'week' ? 'week' : 'day'}
+        onChange={onChange}
+      />
+    );
+  }
+  const year = { month: '按月', week: '按周' };
+  if (props.history) {
+    return (
+      <Options
+        label="展示粒度"
+        options={{ ...year, board: '全年睡眠色带' }}
+        value={grain === 'day' ? 'month' : grain}
+        onChange={props.onChange}
+      />
+    );
+  }
+  return (
     <Options
       label="展示粒度"
-      options={{ day: '按天', week: '按周均' }}
-      value={grain === 'week' ? 'week' : 'day'}
-      onChange={onChange}
-    />
-  ) : (
-    <Options
-      label="展示粒度"
-      options={{ month: '按月', week: '按周', board: history ? '全年睡眠色带' : '全年分层色板' }}
-      value={grain === 'day' ? 'month' : grain}
+      options={year}
+      value={grain === 'week' ? 'week' : 'month'}
       onChange={onChange}
     />
   );

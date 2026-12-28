@@ -1,6 +1,7 @@
 import type { Settings } from '../../application/index';
 import type { Board, BoardFocus, Measure, StatsLevel } from '../../modules/analytics/index';
 import { formatHuman } from '../../modules/time-tracking/index';
+import type { StatsGranularity } from '../../shared/ui/PeriodControls';
 
 export const views = {
   value: {
@@ -29,6 +30,8 @@ export interface BoardControls {
   select: (focus: BoardFocus, level?: StatsLevel) => void;
   level: StatsLevel;
   measure: Measure;
+  setMeasure: (measure: Measure) => void;
+  granularity: StatsGranularity;
   preferences: Preferences;
   choose: (patch: Partial<Preferences>) => void;
 }
@@ -45,4 +48,7 @@ export function difference(value: number | null, unit: Measure = 'total') {
 }
 export function coverage(sample: { days: number; capacity: number }) {
   return `已记录 ${sample.days} / ${sample.capacity} 天`;
+}
+export function comparisonCoverage({ whole, before }: Board) {
+  return whole.days !== before.days || whole.capacity !== before.capacity ? coverage(before) : null;
 }

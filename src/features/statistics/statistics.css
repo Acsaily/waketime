@@ -281,15 +281,21 @@ button.value-row {
 }
 
 .stats-period-bar {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 3px 6px;
+  padding-block: 3px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--line);
 }
 
 .stats-mode-toggle {
   display: flex;
-  gap: 3px;
-  padding: 3px;
+  padding: 1px;
   background: var(--card);
   border: 1px solid var(--line);
   border-radius: 12px;
@@ -297,12 +303,14 @@ button.value-row {
 
 .stats-mode-toggle button {
   flex: 1;
+  min-width: 34px;
+  padding: 0;
   border: 0;
   background: transparent;
   color: var(--muted);
   font-size: 13px;
   font-family: inherit;
-  min-height: 36px;
+  min-height: 34px;
   border-radius: 9px;
 }
 
@@ -333,6 +341,77 @@ button.value-row {
   line-height: 1;
 }
 
+.stats-period-bar .stats-period-nav {
+  gap: 2px;
+  padding: 0;
+}
+.stats-period-bar .stats-period-nav b {
+  font-size: 13px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.stats-period-bar .stats-period-btn {
+  min-width: 34px;
+  min-height: 36px;
+  padding: 0;
+}
+.stats-period-bar .chip {
+  min-height: 34px;
+  padding: 2px 6px;
+  font-size: 12px;
+}
+.stats-focus {
+  grid-column: 1 / -1;
+  justify-self: center;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+}
+.stats-focus span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#panel-stats > .board-options {
+  margin: 0;
+  flex-wrap: nowrap;
+}
+.stats-page .board-options button {
+  padding-inline: 5px;
+}
+.stats-overview .tiny {
+  margin: 0;
+}
+.stats-overview > .tiny {
+  margin-top: 6px;
+}
+#panel-stats > .section,
+#panel-stats > .board-options,
+#panel-stats > .section button {
+  scroll-margin-top: 86px;
+}
+.stats-trend .section-head {
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+.stats-trend .section-head > span {
+  flex: none;
+}
+@media (max-width: 359px) {
+  .stats-period-bar {
+    column-gap: 2px;
+  }
+  .stats-mode-toggle button,
+  .stats-period-bar .stats-period-btn {
+    min-width: 30px;
+  }
+  .stats-period-bar .stats-period-nav b {
+    font-size: 12px;
+  }
+}
+
 .stats-total-row {
   display: flex;
   align-items: flex-end;
@@ -340,7 +419,8 @@ button.value-row {
   gap: 12px;
 }
 .stats-total {
-  font-size: 32px;
+  font-size: clamp(26px, 7.5vw, 32px);
+  white-space: nowrap;
   font-weight: 700;
   letter-spacing: 0.5px;
   margin: 2px 0 4px;
@@ -500,6 +580,8 @@ button.value-row {
 }
 .stats-category-picker .chip {
   min-height: 32px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 .stats-category-picker .chip.active {
   background: var(--card-2);
@@ -978,6 +1060,9 @@ button.value-row {
   grid-template-columns: 10px minmax(0, 1fr) auto 36px;
   padding-block: 8px;
 }
+.value-chart .layer-label.share-only {
+  grid-template-columns: 10px minmax(0, 1fr) auto;
+}
 .layer-label small,
 .split-comparison {
   grid-column: 2/-1;
@@ -1031,11 +1116,4 @@ button.stats-bar-col {
 .stats-period-nav .chip {
   margin: 0;
   white-space: nowrap;
-}
-.stats-period-bar .board-options,
-.stats-period-bar .board-caption {
-  margin: 0;
-}
-.stats-period-bar .board-caption {
-  font-size: 12px;
 }

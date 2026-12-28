@@ -206,15 +206,19 @@ test('R1 统计周期、档位联动、三层归属与刷新读回', async ({ pa
   await page.goto('/');
   await switchTab('统计');
   const chart = page.getByRole('region', { name: '时间价值构成' });
-  await expect(page.locator('.stats-overview + .value-chart + .stats-trend')).toHaveCount(1);
+  await expect(
+    page.locator('.stats-overview + .value-chart + [aria-label="数值口径"] + .stats-trend'),
+  ).toHaveCount(1);
   await expect(page.locator('.stats-total')).toHaveText('112h');
   await expect(chart.getByRole('combobox')).toHaveCount(0);
   await expect(chart).toContainText('168h');
   await expect(page.locator('.stats-line polyline')).toHaveCount(2);
   await check('01-stats-overview.png');
-  await chart.scrollIntoViewIfNeeded();
+  await chart.evaluate((element) => element.scrollIntoView({ block: 'center' }));
   await expect(chart).toBeInViewport({ ratio: 1 });
+  const initialScroll = await page.evaluate(() => scrollY);
   await chart.getByText('高价值产出').click();
+  expect(await page.evaluate(() => scrollY)).toBe(initialScroll);
   await expect(button('高价值产出 49h 29%')).toHaveAttribute('aria-pressed', 'true');
   await expect(chart.locator('.value-groups .value-row')).toHaveText([
     '工作35h71%',
@@ -224,6 +228,18 @@ test('R1 统计周期、档位联动、三层归属与刷新读回', async ({ pa
   await expect(trend.locator('path')).toHaveCount(2);
   await expect(trend.locator('circle')).toHaveCount(14);
   await expect(trend.locator('title').first()).toContainText('7h · 29.2%');
+  await expect(chart).toBeInViewport({ ratio: 1 });
+  const details = await chart.evaluate((element) => element.getBoundingClientRect().toJSON());
+  expect(details.top).toBeGreaterThanOrEqual(
+    await page
+      .locator('.stats-period-bar')
+      .evaluate((element) => element.getBoundingClientRect().bottom),
+  );
+  expect(details.bottom).toBeLessThan(
+    await page.locator('.tabbar').evaluate((element) => element.getBoundingClientRect().top),
+  );
+  await check('02-stats-tier-focused.png');
+  await trend.evaluate((element) => element.scrollIntoView({ block: 'center' }));
   await expect(trend).toBeInViewport({ ratio: 1 });
   const footerTop = await page
     .locator('.tabbar')
@@ -231,7 +247,6 @@ test('R1 统计周期、档位联动、三层归属与刷新读回', async ({ pa
   expect(await trend.evaluate((element) => element.getBoundingClientRect().bottom)).toBeLessThan(
     footerTop,
   );
-  await check('02-stats-tier-focused.png');
   await trend.locator('rect').nth(1).click();
   await expect(page.locator('.tier-trend output')).toContainText('9h · 37.5%');
   await button('上一个周期').click();
