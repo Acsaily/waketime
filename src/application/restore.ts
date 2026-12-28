@@ -1,5 +1,6 @@
 import {
   completeCategories,
+  validateStrategies,
   defaultValueTiers,
   type ValueTierDefinition,
   type CategoryDefinition,
@@ -51,6 +52,9 @@ export function categoryConflicts(
     const a = local.find((c) => c.id === b.id);
     return a &&
       (a.name !== b.name ||
+        a.note !== b.note ||
+        a.strategy !== b.strategy ||
+        !!a.strategyActive !== !!b.strategyActive ||
         a.valueTierId !== b.valueTierId ||
         a.archived !== b.archived ||
         (a.color ?? null) !== (b.color ?? null) ||
@@ -85,6 +89,7 @@ export function buildRestoredData(
     else if (!conflicts.some((c) => c.id === incoming.id) || resolutions[incoming.id] === 'backup')
       categories[index] = { ...incoming };
   }
+  validateStrategies(categories);
   const map = new Map(
     (mode === 'merge'
       ? current.cycles

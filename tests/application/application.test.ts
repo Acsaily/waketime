@@ -636,6 +636,37 @@ describe('application coordination without React', () => {
     expect(records(f.app).session!.segments.map((s) => s.note)).toEqual(['notification note', '']);
   });
 
+  it('BL-24 直接写设置也校验策略与档位备注，失败不写盘且后续合法修改仍可保存', async () => {
+    const { app, saves, persisted } = fixture();
+    await app.initialize();
+    const before = persisted();
+    const count = saves.length;
+    const categories = before.settings.categories.map((item) => ({
+      ...item,
+      strategy: '休息',
+      strategyActive: true,
+    }));
+    await expect(app.updateSettings({ categories })).rejects.toThrow('现役策略已满');
+    const valueTiers = [
+      { id: 'focus', name: '专注', color: '#123456', order: 0, note: '字'.repeat(121) },
+    ];
+    await expect(app.updateSettings({ valueTiers })).rejects.toThrow('备注最多 120 字');
+    expect(saves).toHaveLength(count);
+    expect(app.getSnapshot().data).toEqual(before);
+    await app.manageCategory({
+      kind: 'guidance',
+      id: 'work',
+      note: '先安排',
+      strategy: '分段',
+      strategyActive: true,
+    });
+    expect(persisted().settings.categories.find((item) => item.id === 'work')).toMatchObject({
+      note: '先安排',
+      strategy: '分段',
+      strategyActive: true,
+    });
+  });
+
   it('classification commands use references from the latest native mirror, not stale history', async () => {
     const f = fixture();
     await f.app.initialize();

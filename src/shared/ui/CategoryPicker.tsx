@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import type { CategoryId } from '../../modules/classification/index';
 import {
   categoryPath,
+  strategyFor,
   selectableCategories,
   type CategoryDefinition,
 } from '../../modules/classification/index';
@@ -45,11 +46,41 @@ export function CategoryPicker({
   const [openParentId, setOpenParentId] = useState<string | null>(null);
   const openParent = openParentId ? (selectable.find((c) => c.id === openParentId) ?? null) : null;
   const selectedPath = value ? categoryPath(value, categories) : '';
+  const strategy = strategyFor(categories, value);
+  const prompt = strategy && (
+    <div className="strategy-strip" role="status">
+      <details>
+        <summary>
+          {strategy.name} · {strategy.strategy}
+        </summary>
+        <span>{strategy.strategy}</span>
+      </details>
+      <label>
+        换分类
+        <select
+          aria-label="快捷切换分类"
+          disabled={disabled}
+          value={value ?? ''}
+          onChange={(event) => {
+            setOpenParentId(null);
+            onChange(event.target.value);
+          }}
+        >
+          {selectable.map((item) => (
+            <option key={item.id} value={item.id}>
+              {categoryPath(item.id, categories)}
+            </option>
+          ))}
+        </select>
+      </label>
+    </div>
+  );
 
   if (compact) {
     const top = selectable.filter((c) => !c.parentId);
     return (
       <div className="category-compact" role="group" aria-label="选择分类">
+        {prompt}
         {top.map((parent) => {
           const children = selectable.filter((c) => c.parentId === parent.id);
           return (
@@ -96,6 +127,7 @@ export function CategoryPicker({
 
   return (
     <div className="category-picker">
+      {prompt}
       {openParent ? (
         <>
           <div className="category-picker-back">

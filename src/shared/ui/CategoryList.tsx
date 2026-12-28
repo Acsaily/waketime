@@ -2,6 +2,10 @@ import { useMemo, useRef, useState } from 'react';
 import type { AppApi } from '../../application/index';
 import {
   CATEGORY_PALETTE,
+  activeStrategies,
+  STRATEGY_FULL,
+  STRATEGY_LIMIT,
+  type CategoryAction,
   defaultValueTiers,
   isSystemCategory,
   PRE_SLEEP_CATEGORY,
@@ -18,6 +22,8 @@ export function CategoryList({ api, child }: { api: AppApi; child: boolean }) {
   const [parentForNew, setParentForNew] = useState('');
   const [editing, setEditing] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
+  const [draft, setDraft] = useState<Extract<CategoryAction, { kind: 'guidance' }> | null>(null);
+  const strategies = activeStrategies(catalog);
   const [colorTarget, setColorTarget] = useState<string | null>(null);
   const [move, setMove] = useState<{ id: string; parentId: string } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -46,6 +52,7 @@ export function CategoryList({ api, child }: { api: AppApi; child: boolean }) {
       if (action.kind === 'map') await api.manageValueTier(action);
       else await api.manageCategory(action);
       setMessage({ text, error: false });
+      if (action.kind === 'guidance') setDraft(null);
       setEditing(null);
       setMove(null);
       setColorTarget(null);
@@ -205,6 +212,85 @@ export function CategoryList({ api, child }: { api: AppApi; child: boolean }) {
       </div>
     ) : null;
 
+  const guidance = (item: CategoryDefinition) => {
+    const full = !item.strategyActive && strategies.length >= STRATEGY_LIMIT;
+    if (draft?.id !== item.id)
+      return (
+        <>
+          <button
+            type="button"
+            className="chip"
+            disabled={busy}
+            aria-label={`${item.name}备注与策略`}
+            onClick={() =>
+              setDraft({
+                kind: 'guidance',
+                id: item.id,
+                note: item.note ?? '',
+                strategy: item.strategy ?? '',
+                strategyActive: !!item.strategyActive,
+              })
+            }
+          >
+            {item.strategyActive ? '● 现役策略' : '备注与策略'}
+          </button>
+          {item.note && <small className="definition-note">{item.note}</small>}
+          {item.strategyActive && <small className="definition-note active">{item.strategy}</small>}
+        </>
+      );
+    return (
+      <div className="category-rename">
+        <label className="field">
+          口径备注（选填，最多 120 字）
+          <input
+            disabled={busy}
+            value={draft.note}
+            onChange={(event) =>
+              setDraft({ ...draft, note: Array.from(event.target.value).slice(0, 120).join('') })
+            }
+          />
+        </label>
+        <label className="field">
+          策略（选填，最多 80 字）
+          <input
+            disabled={busy}
+            value={draft.strategy}
+            onChange={(event) =>
+              setDraft({ ...draft, strategy: Array.from(event.target.value).slice(0, 80).join('') })
+            }
+          />
+        </label>
+        <label className="switch-row">
+          启用现役策略 · {strategies.length} / {STRATEGY_LIMIT}
+          <input
+            type="checkbox"
+            checked={draft.strategyActive}
+            disabled={busy || full || item.archived}
+            onChange={(event) => setDraft({ ...draft, strategyActive: event.target.checked })}
+          />
+        </label>
+        {full && (
+          <p role="status" className="hint">
+            {STRATEGY_FULL}（{strategies.map((strategy) => strategy.name).join('、')}）
+          </p>
+        )}
+        {draft.strategyActive && !draft.strategy.trim() && <p className="hint">启用前请填写策略</p>}
+        <div className="sheet-actions">
+          <button className="btn ghost" disabled={busy} onClick={() => setDraft(null)}>
+            取消
+          </button>
+          <button
+            className="btn"
+            disabled={busy || (draft.strategyActive && !draft.strategy.trim())}
+            onClick={() => void perform(draft, '备注与策略已保存')}
+          >
+            保存备注与策略
+          </button>
+        </div>
+      </div>
+    );
+  };
+
   const mapping = (category: CategoryDefinition) => {
     const assigned = active.find((tier) => tier.id === category.valueTierId);
     const automatic = resolveValueTier(
@@ -215,33 +301,36 @@ export function CategoryList({ api, child }: { api: AppApi; child: boolean }) {
       valueTiers,
     );
     return (
-      <label className="tier-map">
-        <span>{child ? '价值档位' : '归属价值模块'}</span>
-        <select
-          aria-label={`${category.name}价值档位`}
-          value={assigned?.id ?? ''}
-          disabled={busy}
-          onChange={(event) =>
-            void perform(
-              {
-                kind: 'map',
-                categoryId: category.id,
-                valueTierId: event.target.value || null,
-              },
-              '价值档位已更新',
-            )
-          }
-        >
-          <option value="">
-            {child ? '继承' : '自动'} · {automatic?.name ?? '未映射'}
-          </option>
-          {active.map((tier) => (
-            <option key={tier.id} value={tier.id}>
-              {tier.name}
+      <>
+        {guidance(category)}
+        <label className="tier-map">
+          <span>{child ? '价值档位' : '归属价值模块'}</span>
+          <select
+            aria-label={`${category.name}价值档位`}
+            value={assigned?.id ?? ''}
+            disabled={busy}
+            onChange={(event) =>
+              void perform(
+                {
+                  kind: 'map',
+                  categoryId: category.id,
+                  valueTierId: event.target.value || null,
+                },
+                '价值档位已更新',
+              )
+            }
+          >
+            <option value="">
+              {child ? '继承' : '自动'} · {automatic?.name ?? '未映射'}
             </option>
-          ))}
-        </select>
-      </label>
+            {active.map((tier) => (
+              <option key={tier.id} value={tier.id}>
+                {tier.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      </>
     );
   };
 

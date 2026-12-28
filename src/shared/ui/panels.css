@@ -67,3 +67,24 @@
     transform: none;
   }
 }
+.board-options {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+  margin-block: 5px;
+}
+.board-options button {
+  flex: 1 0 auto;
+  min-height: 32px;
+  font-size: 12px;
+  color: #aab7c9;
+  background: var(--card-2);
+  border: 1px solid transparent;
+  border-radius: 18px;
+  padding: 4px 9px;
+}
+.board-options button[aria-pressed='true'] {
+  color: #cceaff;
+  border-color: #375678;
+  background: #20334b;
+}

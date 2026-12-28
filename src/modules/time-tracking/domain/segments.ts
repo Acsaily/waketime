@@ -100,7 +100,11 @@ export interface CycleSummary {
   /** 清醒分类的动态汇总；sleep 单列为 napMs，未分类包含暂停空档。 */
   categoryMs: Record<string, number>;
 }
-export function summarizeCycle(cycle: Cycle, nowMs: number): CycleSummary {
+export function summarizeCycle(
+  cycle: Cycle,
+  nowMs: number,
+  onSpan?: (id: string, durationMs: number) => void,
+): CycleSummary {
   const end = Math.max(cycle.wakeAtMs, Math.min(cycle.closedAtMs ?? nowMs, nowMs));
   const mainSleepMs = Math.max(0, cycle.wakeAtMs - cycle.sleepAtMs);
   let napMs = 0,
@@ -113,6 +117,8 @@ export function summarizeCycle(cycle: Cycle, nowMs: number): CycleSummary {
     const stop = Math.max(start, Math.min(end, s.endAtMs || end));
     const duration = Math.max(0, stop - start);
     const category = categoryOf(s);
+    if (start > cursor && cursor < end) onSpan?.('unclassified', Math.min(end, start) - cursor);
+    if (duration > 0) onSpan?.(category, duration);
     if (category === 'sleep') napMs += duration;
     else if (category !== 'unclassified') {
       categoryMs[category] = (categoryMs[category] ?? 0) + duration;
@@ -121,6 +127,7 @@ export function summarizeCycle(cycle: Cycle, nowMs: number): CycleSummary {
     cursor = Math.max(cursor, stop);
   }
   const awakeMs = Math.max(0, end - cycle.wakeAtMs - napMs);
+  if (end > cursor) onSpan?.('unclassified', end - cursor);
   categoryMs.unclassified = Math.max(0, awakeMs - classifiedMs);
   return {
     mainSleepMs,

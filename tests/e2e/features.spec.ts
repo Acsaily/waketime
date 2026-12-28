@@ -62,6 +62,13 @@ for (const viewport of [
       );
       await noOverflow(page);
       await page.getByRole('tab', { name: '周趋势' }).press('ArrowRight');
+      for (const name of ['月', '年']) {
+        const tab = page.getByRole('tab', { name, exact: true });
+        await expect(tab).toHaveAttribute('aria-selected', 'true');
+        await expect(tab).toBeFocused();
+        await noOverflow(page);
+        await tab.press('ArrowRight');
+      }
       await expect(page.getByRole('tab', { name: '每日明细' })).toHaveAttribute(
         'aria-selected',
         'true',

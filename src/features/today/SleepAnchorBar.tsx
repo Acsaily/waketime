@@ -6,6 +6,8 @@ import {
   type SleepAnchor,
 } from '../../modules/time-tracking/index';
 import { Sheet } from '../../shared/ui/Sheet';
+import { StrategyPreview } from './StrategyPreview';
+import { activeStrategies } from '../../modules/classification/index';
 
 export function SleepAnchorBar({ api, wakeAtMs }: { api: AppApi; wakeAtMs?: number }) {
   const anchor = api.data.settings.sleepAnchor ?? DEFAULT_SLEEP_ANCHOR;
@@ -49,6 +51,7 @@ export function SleepAnchorBar({ api, wakeAtMs }: { api: AppApi; wakeAtMs?: numb
             <path d="m17 2 1.2 3.8L22 7l-3.8 1.2L17 12l-1.2-3.8L12 7l3.8-1.2Z" />
           </svg>
           想几点睡
+          {activeStrategies(api.data.settings.categories).length > 0 && <small>睡觉 · 预演</small>}
           {phase === 'soon' && <small>准备休息</small>}
           <span>{phase === 'off' ? '提醒已关闭' : '调整'} ›</span>
         </span>
@@ -73,6 +76,7 @@ export function SleepAnchorBar({ api, wakeAtMs }: { api: AppApi; wakeAtMs?: numb
       <Sheet open={!!draft} title="想几点睡" busy={busy} onClose={() => setDraft(null)}>
         {draft && (
           <>
+            <StrategyPreview categories={api.data.settings.categories} />
             <label className="switch-row">
               今日页提醒
               <input

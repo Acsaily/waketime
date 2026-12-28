@@ -212,6 +212,8 @@ test('R1 统计周期、档位联动、三层归属与刷新读回', async ({ pa
   await expect(chart).toContainText('168h');
   await expect(page.locator('.stats-line polyline')).toHaveCount(2);
   await check('01-stats-overview.png');
+  await chart.scrollIntoViewIfNeeded();
+  await expect(chart).toBeInViewport({ ratio: 1 });
   await chart.getByText('高价值产出').click();
   await expect(button('高价值产出 49h 29%')).toHaveAttribute('aria-pressed', 'true');
   await expect(chart.locator('.value-groups .value-row')).toHaveText([
@@ -222,7 +224,7 @@ test('R1 统计周期、档位联动、三层归属与刷新读回', async ({ pa
   await expect(trend.locator('path')).toHaveCount(2);
   await expect(trend.locator('circle')).toHaveCount(14);
   await expect(trend.locator('title').first()).toContainText('7h · 29.2%');
-  await expect(chart).toBeInViewport({ ratio: 1 });
+  await expect(trend).toBeInViewport({ ratio: 1 });
   const footerTop = await page
     .locator('.tabbar')
     .evaluate((element) => element.getBoundingClientRect().top);

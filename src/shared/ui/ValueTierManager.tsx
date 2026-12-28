@@ -15,9 +15,10 @@ export function ValueTierManager({ api, inline = false }: { api: AppApi; inline?
   const { categories, valueTiers = defaultValueTiers() } = api.data.settings;
   const active = valueTiers.filter((tier) => !tier.archived);
   const [panel, setPanel] = useState<keyof typeof modules | null>(inline ? 'tiers' : null);
-  const [draft, setDraft] = useState<Pick<ValueTierDefinition, 'id' | 'name' | 'color'> | null>(
-    null,
-  );
+  const [draft, setDraft] = useState<Pick<
+    ValueTierDefinition,
+    'id' | 'name' | 'color' | 'note'
+  > | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const close = () => {
@@ -54,6 +55,16 @@ export function ValueTierManager({ api, inline = false }: { api: AppApi; inline?
           onChange={(event) => setDraft({ ...draft, name: event.target.value })}
         />
       </label>
+      <label className="field">
+        口径备注（选填，最多 120 字）
+        <input
+          value={draft.note ?? ''}
+          disabled={busy}
+          onChange={(event) =>
+            setDraft({ ...draft, note: Array.from(event.target.value).slice(0, 120).join('') })
+          }
+        />
+      </label>
       <label className="switch-row">
         档位颜色
         <input
@@ -70,6 +81,7 @@ export function ValueTierManager({ api, inline = false }: { api: AppApi; inline?
             kind: draft.id ? 'edit' : 'add',
             id: draft.id || `tier-${crypto.randomUUID()}`,
             name: draft.name,
+            note: draft.note,
             color: draft.color,
           })
         }
@@ -131,7 +143,10 @@ export function ValueTierManager({ api, inline = false }: { api: AppApi; inline?
                 }}
               >
                 <i style={{ background: tier.color }} />
-                {tier.name}
+                <span>
+                  {tier.name}
+                  {tier.note && <small className="definition-note">{tier.note}</small>}
+                </span>
               </button>
               {!tier.archived && (
                 <>

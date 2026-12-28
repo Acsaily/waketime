@@ -3,6 +3,7 @@ import { useApp } from './useApp';
 import { Today } from '../features/today/Today';
 import { History } from '../features/history/History';
 import { Stats } from '../features/statistics/Stats';
+import { defaults, views, type Preferences } from '../features/statistics/boardControls';
 import { Settings } from '../features/settings/Settings';
 import { SleepDialog, type SleepFormValue } from '../features/today/SleepDialog';
 import { latestRecordedBoundary } from '../modules/time-tracking/index';
@@ -15,6 +16,32 @@ const TABS: Array<{ key: Tab; label: string; icon: string }> = [
   { key: 'stats', label: '统计', icon: '◔' },
   { key: 'settings', label: '设置', icon: '⚙' },
 ];
+
+const statsKey = 'waketime.stats.views';
+const statsPreferences = {
+  read(): Preferences {
+    try {
+      const stored = JSON.parse(localStorage.getItem(statsKey) ?? '{}');
+      return Object.fromEntries(
+        (Object.keys(defaults) as (keyof Preferences)[]).map((key) => [
+          key,
+          typeof stored?.[key] === 'string' && Object.hasOwn(views[key], stored[key])
+            ? stored[key]
+            : defaults[key],
+        ]),
+      ) as Preferences;
+    } catch {
+      return defaults;
+    }
+  },
+  write(value: Preferences) {
+    try {
+      localStorage.setItem(statsKey, JSON.stringify(value));
+    } catch {
+      return;
+    }
+  },
+};
 
 export default function App() {
   const [tab, setTab] = useState<Tab>('today');
@@ -83,13 +110,14 @@ export default function App() {
         ) : tab === 'history' ? (
           <History api={api} />
         ) : tab === 'stats' ? (
-          <Stats api={api} />
+          <Stats api={api} storage={statsPreferences} />
         ) : (
           <Settings api={api} />
         )}
       </main>
 
       <SleepDialog
+        categories={api.data.settings.categories}
         open={nextOpen}
         onClose={() => setNextOpen(false)}
         onSave={saveNextDay}

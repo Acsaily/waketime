@@ -314,3 +314,57 @@
 .restore-actions {
   margin-top: 10px;
 }
+.definition-note,
+.strategy-strip summary,
+.strategy-strip > span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.definition-note {
+  color: var(--muted);
+  width: 100%;
+  margin-top: 3px;
+}
+.tier-name > span,
+.strategy-strip details {
+  min-width: 0;
+}
+.definition-note.active {
+  color: var(--ok);
+}
+.strategy-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: #143234;
+  color: #93efcf;
+  padding: 9px 11px;
+  border-radius: 10px;
+  font-size: 13px;
+  margin: 6px 0 10px;
+  overflow-wrap: anywhere;
+  width: 100%;
+  min-width: 0;
+}
+details.strategy-strip {
+  display: block;
+}
+.strategy-strip summary {
+  cursor: pointer;
+}
+.strategy-strip label,
+.strategy-strip button {
+  flex: none;
+  position: relative;
+  color: var(--accent-2);
+}
+.strategy-strip select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  opacity: 0;
+}

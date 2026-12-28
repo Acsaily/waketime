@@ -214,7 +214,11 @@ export function HistoryMonthPanel({
 
       <div className="history-month-summary">
         <span>
-          记录 <b>{view.recordedDays}</b> 天
+          已记录{' '}
+          <b>
+            {view.recordedDays} / {view.cells.filter(Boolean).length}
+          </b>{' '}
+          天
         </span>
         <span>
           平均睡眠 <b>{view.avgSleepMs === null ? '—' : formatHuman(view.avgSleepMs)}</b>

@@ -30,6 +30,11 @@ export {
   requireSelectableCategory,
   validateCategoryName,
   changeCategories,
+  activeStrategies,
+  strategyFor,
+  validateStrategies,
+  STRATEGY_LIMIT,
+  STRATEGY_FULL,
 } from './domain/categories';
 export { categoryColor } from './domain/categoryColors';
 export {

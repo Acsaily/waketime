@@ -53,3 +53,5 @@ export {
   canNextPeriod,
   canPrevPeriod,
 } from './categoryStats';
+export { timeSlots, axisLabel, sleepPeriod, type Grain, type TimeSlot } from './periods';
+export * from './board';

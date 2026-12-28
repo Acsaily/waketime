@@ -16,6 +16,7 @@ import {
 } from '../modules/time-tracking/index';
 import {
   changeCategories,
+  validateStrategies,
   changeValueTiers,
   type ValueTierAction,
   requireSelectableCategory,
@@ -282,6 +283,9 @@ export function createApplication({
     });
   const persistSettings = async (patch: Partial<AppData['settings']>) => {
     requireWritable();
+    if (patch.categories) validateStrategies(patch.categories);
+    if (patch.valueTiers?.some((tier) => Array.from(tier.note ?? '').length > 120))
+      throw new Error('备注最多 120 字');
     const data = snapshot.data;
     const next = { ...data, settings: { ...data.settings, ...patch } };
     await store.save(next);

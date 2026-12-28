@@ -1,5 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Sheet } from '../../shared/ui/Sheet';
+import type { CategoryCatalog } from '../../modules/classification/index';
+import { StrategyPreview } from './StrategyPreview';
 import {
   formatClock,
   formatDateTime,
@@ -38,6 +40,7 @@ function durationErrorMessage(error: ReturnType<typeof validateDuration>): strin
  * 得分不自己评：需要的话从手表截图抄，或者干脆留着以后 OCR。
  */
 export function SleepDialog({
+  categories = [],
   open,
   onClose,
   onSave,
@@ -45,6 +48,7 @@ export function SleepDialog({
   initialDurationMs,
   earliestSleepAtMs = null,
 }: {
+  categories?: CategoryCatalog;
   open: boolean;
   onClose: () => void;
   onSave: (value: SleepFormValue) => void | Promise<void>;
@@ -208,6 +212,7 @@ export function SleepDialog({
 
   return (
     <Sheet open={open} title="记一下昨晚的睡眠" busy={busy} onClose={onClose}>
+      <StrategyPreview categories={categories} />
       <fieldset className="editor-fields" disabled={busy}>
         <button
           className="btn primary block"

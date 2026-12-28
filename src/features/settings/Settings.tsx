@@ -350,6 +350,12 @@ export function Settings({ api }: { api: AppApi }) {
             {conflicts.map((conflict) => (
               <label className="field" key={conflict.id}>
                 <span>分类定义冲突：{conflict.id}</span>
+                {[conflict.local, conflict.backup].map((item, index) => (
+                  <small key={index}>
+                    {index ? '备份' : '本机'} · 备注 {item.note || '—'} ·{' '}
+                    {item.strategyActive ? '现役' : '未启用'} {item.strategy || '—'}
+                  </small>
+                ))}
                 <select
                   aria-label={`分类冲突${conflict.id}`}
                   disabled={busy}

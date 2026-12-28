@@ -15,9 +15,42 @@ export interface CategoryDefinition {
   /** 只支持两级：null/undefined = 大类，否则指向一个大类。 */
   parentId?: CategoryId | null;
   valueTierId?: string;
+  note?: string;
+  strategy?: string;
+  strategyActive?: boolean;
 }
 
 export type CategoryCatalog = CategoryDefinition[];
+
+export const STRATEGY_LIMIT = 3;
+export const STRATEGY_FULL = '现役策略已满 3 条，请先停用一条';
+
+export function shortText(value: unknown, limit: number) {
+  return typeof value === 'string' ? Array.from(value.trim()).slice(0, limit).join('') : '';
+}
+
+export function activeStrategies(catalog: CategoryCatalog) {
+  return catalog.filter((item) => !item.archived && item.strategyActive && item.strategy?.trim());
+}
+
+export function strategyFor(catalog: CategoryCatalog, id: string | null) {
+  const selected = catalog.find((item) => item.id === id);
+  if (!selected || selected.archived) return;
+  const active = activeStrategies(catalog);
+  return (
+    active.find((item) => item.id === id) ?? active.find((item) => item.id === selected.parentId)
+  );
+}
+
+export function validateStrategies(catalog: CategoryCatalog) {
+  if (activeStrategies(catalog).length > STRATEGY_LIMIT) throw new Error(STRATEGY_FULL);
+  for (const item of catalog) {
+    if (Array.from(item.note ?? '').length > 120) throw new Error('备注最多 120 字');
+    if (Array.from(item.strategy ?? '').length > 80) throw new Error('策略最多 80 字');
+    if (item.strategyActive && (item.archived || !item.strategy?.trim()))
+      throw new Error('请先启用分类并填写策略');
+  }
+}
 
 /** 系统分类：始终保留，不能按普通分类删除。 */
 export const PRE_SLEEP_CATEGORY = 'pre-sleep';
@@ -176,8 +209,8 @@ export function completeCategories(
     if (index < 0) result.push(system);
     else
       result[index] = {
+        ...result[index],
         ...system,
-        ...(result[index].valueTierId ? { valueTierId: result[index].valueTierId } : {}),
       };
   }
   const preSleep = result.find((c) => c.id === PRE_SLEEP_CATEGORY);
@@ -208,6 +241,7 @@ export function completeCategories(
 export function parseCategories(value: unknown): CategoryDefinition[] | null {
   if (!Array.isArray(value)) return null;
   const result: CategoryDefinition[] = [];
+  let enabled = 0;
   for (const item of value) {
     if (!item || typeof item !== 'object') return null;
     const c = item as Partial<CategoryDefinition>;
@@ -228,12 +262,20 @@ export function parseCategories(value: unknown): CategoryDefinition[] | null {
     // 睡前时间可以改名；旧/异常备份里的 archived 会被 completeCategories 强制改为 false。
     const color = isHexColor(c.color) ? c.color.toLowerCase() : undefined;
     const parentId = isCategoryId(c.parentId) ? c.parentId : null;
+    const note = shortText(c.note, 120);
+    const strategy = shortText(c.strategy, 80);
+    const strategyActive =
+      !!strategy && !c.archived && c.strategyActive === true && enabled < STRATEGY_LIMIT;
+    if (strategyActive) enabled++;
     result.push({
       id: c.id,
       name: c.name.trim(),
       archived: c.archived,
       ...(color ? { color } : {}),
       ...(isCategoryId(c.valueTierId) ? { valueTierId: c.valueTierId } : {}),
+      ...(note ? { note } : {}),
+      ...(strategy ? { strategy } : {}),
+      ...(typeof c.strategyActive === 'boolean' ? { strategyActive } : {}),
       parentId,
     });
   }
@@ -294,6 +336,7 @@ export type CategoryAction =
       parentId?: CategoryId | null;
     }
   | { kind: 'rename'; id: CategoryId; name: string }
+  | { kind: 'guidance'; id: CategoryId; note: string; strategy: string; strategyActive: boolean }
   | { kind: 'delete' | 'restore' | 'up' | 'down'; id: CategoryId }
   | { kind: 'setColor'; id: CategoryId; color: string | null }
   | { kind: 'setParent'; id: CategoryId; parentId: CategoryId | null };
@@ -350,6 +393,16 @@ export function changeCategories(
   const index = result.findIndex((c) => c.id === action.id);
   if (index < 0) throw new Error('分类已变化，请刷新后重试');
   const current = result[index];
+  if (action.kind === 'guidance') {
+    if (action.note.trim()) current.note = action.note.trim();
+    else delete current.note;
+    if (action.strategy.trim()) current.strategy = action.strategy.trim();
+    else delete current.strategy;
+    if (current.strategy || action.strategyActive) current.strategyActive = action.strategyActive;
+    else delete current.strategyActive;
+    validateStrategies(result);
+    return result;
+  }
   if (isFixedSystemCategory(current.id)) throw new Error('未分类和补觉是系统类别，不能修改');
   if (isPreSleepCategory(current.id)) {
     if (action.kind !== 'rename') throw new Error('“睡前时间”是系统标签，只能改名，不能删除或停用');
@@ -382,8 +435,10 @@ export function changeCategories(
     if (childrenOf(result, current.id).some((c) => !c.archived)) {
       throw new Error('这个大类下面还有小标签，先把它们移走或删掉');
     }
-    if (referencedIds.has(current.id)) current.archived = true;
-    else result.splice(index, 1);
+    if (referencedIds.has(current.id)) {
+      current.archived = true;
+      if (current.strategyActive) current.strategyActive = false;
+    } else result.splice(index, 1);
   } else if (action.kind === 'restore') {
     validateCategoryName(current.name, result, current.id);
     current.archived = false;

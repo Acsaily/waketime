@@ -4,6 +4,7 @@ import { SleepDialog, type SleepFormValue } from './SleepDialog';
 import { SleepAnchorBar } from './SleepAnchorBar';
 import { SegmentEditor } from '../../shared/ui/SegmentEditor';
 import { TodayCategorySummary } from './TodayCategorySummary';
+import { strategyFor } from '../../modules/classification/index';
 import { Timeline } from '../../shared/ui/Timeline';
 import type { Segment } from '../../modules/time-tracking/index';
 import {
@@ -41,6 +42,7 @@ export function Today({ api }: { api: AppApi }) {
   const running = live?.status === 'running';
   const openSegment = segments.find((s) => s.endAtMs === 0);
   const napping = running && !!openSegment && categoryOf(openSegment) === 'sleep';
+  const strategy = openSegment && strategyFor(data.settings.categories, categoryOf(openSegment));
   const timer = active && live ? deriveTimerDisplay(live.wakeAtMs, live.targetAtMs, now) : null;
   const overrun = timer?.phase === 'overrun';
   // 活动段采用原生最新镜像，所有汇总均复用 core 的统一口径。
@@ -153,6 +155,7 @@ export function Today({ api }: { api: AppApi }) {
           </p>
         ) : null}
         <SleepDialog
+          categories={data.settings.categories}
           open={sleepOpen}
           onClose={() => setSleepOpen(false)}
           onSave={onSaveSleep}
@@ -231,6 +234,21 @@ export function Today({ api }: { api: AppApi }) {
       </div>
 
       <div className={`stopwatch-card ${napping ? 'napping' : ''}`}>
+        {running && strategy && openSegment && (
+          <div className="strategy-strip" role="status">
+            <span>
+              {strategy.name} · {strategy.strategy}
+            </span>
+            <button
+              type="button"
+              className="link"
+              disabled={busy}
+              onClick={() => onEditSegment(openSegment)}
+            >
+              换分类
+            </button>
+          </div>
+        )}
         <div className="section-head">
           <span className="card-label">实际清醒（不含补觉）</span>
           {napping ? (

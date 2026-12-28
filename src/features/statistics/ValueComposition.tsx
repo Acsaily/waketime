@@ -1,206 +1,168 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { Settings } from '../../application/index';
-import {
-  tierTrend,
-  type CategoryPeriod,
-  type valueComposition,
-} from '../../modules/analytics/index';
 import { categoryColor } from '../../modules/classification/index';
-import { formatHuman } from '../../modules/time-tracking/index';
+import { Options } from '../../shared/ui/PeriodControls';
+import { coverage, display, difference, views, type BoardControls } from './boardControls';
+import { SeriesChart } from './TimeTrend';
 
-type Composition = ReturnType<typeof valueComposition>;
-type Tier = Composition['rows'][number];
-
-export function ValueComposition({
-  composition: { rows, totalMs },
-  focused,
-  categories,
-  onFocus,
-  onReset,
-}: {
-  composition: Composition;
-  focused?: Tier;
-  categories: Settings['categories'];
-  onFocus: (id: string) => void;
-  onReset: () => void;
-}) {
+export function ValueComposition(controls: BoardControls & { previous: string }) {
+  const { board, preferences, choose, focus, select, settings, measure, previous } = controls;
+  const { value, layer } = preferences;
+  const dimension = value === 'board' ? layer : 'tier';
+  const rows = board.layers(dimension);
+  const focused = board.composition.rows.find((row) => row.id === focus.tier);
+  const max = Math.max(
+    1,
+    ...rows.flatMap((row) => [row.work ?? 0, row.rest ?? 0, Math.abs(row.delta ?? 0)]),
+  );
+  const pick = (id: string) =>
+    dimension === 'tier'
+      ? select({ tier: focus.tier === id ? undefined : id, slot: focus.slot }, 'parent')
+      : select({ category: { id, level: 'parent' }, slot: focus.slot }, 'child');
+  const summary = board.whole;
   return (
     <section className="section value-chart" aria-label="时间价值构成">
-      <button type="button" className="section-head value-heading" onClick={onReset}>
+      <button className="section-head value-heading" onClick={() => select({}, 'parent')}>
         <span>时间价值构成</span>
-        {focused ? <span>↺ 恢复全部</span> : <small>点档位看趋势</small>}
+        <small>{board.selected || focus.slot ? '↺ 恢复全部' : '点色层看明细'}</small>
       </button>
-      {totalMs ? (
+      <Options
+        label="价值视角"
+        options={views.value}
+        value={value}
+        onChange={(next) => choose({ value: next })}
+      />
+      {value === 'board' && (
+        <Options
+          label="色板分层"
+          options={views.layer}
+          value={layer}
+          onChange={(next) => choose({ layer: next })}
+        />
+      )}
+      <div className="board-caption">
+        <span>
+          {focus.slot?.label} {coverage(summary)}
+        </span>
+        <span>
+          {previous} {coverage(board.before)}
+        </span>
+      </div>
+      {!summary.days ? (
+        <p className="hint">这段时间还没有记录。</p>
+      ) : (
         <>
           <div className="value-summary">
-            <b>{formatHuman(totalMs)}</b> 清醒与睡眠合计
+            <b>{display(summary.full / summary.days)}</b>日均 · 清醒与睡眠合计{' '}
+            {display(summary.full)}
           </div>
-          <div className="value-stack" role="group" aria-label="按色块选择档位">
-            {rows
-              .filter((row) => row.ms > 0)
-              .map((row) => (
-                <button
-                  type="button"
-                  key={row.id}
-                  aria-label={`${row.name}色块 ${row.percent}%`}
-                  aria-pressed={focused?.id === row.id}
-                  style={{ background: row.color, flexGrow: row.ms }}
-                  onClick={() => onFocus(row.id)}
-                />
-              ))}
+          {value === 'trend' && (
+            <SeriesChart controls={controls} kind="composition" dimension="tier" />
+          )}
+          {value === 'split' && (
+            <div className="board-caption">
+              <span>工作日 · {coverage(board.weekdays)}</span>
+              <span>周末 · {coverage(board.weekends)}</span>
+            </div>
+          )}
+          <div className={value === 'board' ? 'layer-board' : ''}>
+            {value === 'board' && (
+              <div className="value-stack" role="group" aria-label="按色块选择档位">
+                {rows
+                  .filter((row) => row.ms > 0)
+                  .map((row) => (
+                    <button
+                      key={row.id}
+                      aria-label={`${row.name}色块 ${row.percent}%`}
+                      aria-pressed={row.selected}
+                      style={{ background: row.color, flexGrow: row.ms }}
+                      onClick={() => pick(row.id)}
+                    />
+                  ))}
+              </div>
+            )}
+            <div>
+              {rows
+                .filter(
+                  (row) =>
+                    !focused || dimension !== 'tier' || value !== 'board' || row.id === focused.id,
+                )
+                .map((row) => (
+                  <button
+                    key={row.id}
+                    className="value-row layer-label"
+                    aria-pressed={row.selected}
+                    aria-label={`${row.name} ${display(row.value, measure)} ${row.percent}%`}
+                    onClick={() => pick(row.id)}
+                  >
+                    <i style={{ background: row.color }} />
+                    <span>{row.name}</span>
+                    <strong>{display(row.value, measure)}</strong>
+                    <b>{row.percent}%</b>
+                    {value === 'split' ? (
+                      <div className="split-comparison">
+                        {[row.work, row.rest].map((amount, index) => (
+                          <span key={index}>
+                            {index ? '周末' : '工作日'}日均 {display(amount)}
+                            <em
+                              style={{
+                                width: `${(100 * (amount ?? 0)) / max}%`,
+                                background: row.color,
+                              }}
+                            />
+                          </span>
+                        ))}
+                      </div>
+                    ) : value === 'delta' ? (
+                      <small>
+                        较{previous} {difference(row.delta, measure)}
+                        <em
+                          style={{
+                            width: `${(100 * Math.abs(row.delta ?? 0)) / max}%`,
+                            background: (row.delta ?? 0) < 0 ? '#efa676' : '#52d7b0',
+                          }}
+                        />
+                      </small>
+                    ) : (
+                      <small>
+                        日均 {display(row.average)} · 较{previous} {difference(row.avgDelta)}
+                      </small>
+                    )}
+                  </button>
+                ))}
+            </div>
           </div>
-          {(focused ? [focused] : rows).map((row) => (
-            <button
-              type="button"
-              key={row.id}
-              className="value-row"
-              aria-label={`${row.name} ${formatHuman(row.ms)} ${row.percent}%`}
-              aria-pressed={focused?.id === row.id}
-              onClick={() => onFocus(row.id)}
-            >
-              <i style={{ background: row.color }} />
-              <span>{row.name}</span>
-              <span>{formatHuman(row.ms)}</span>
-              <b>{row.percent}%</b>
-            </button>
-          ))}
           {focused && (
             <div className="value-groups">
               <p className="tiny">档位内大类占比</p>
               {focused.groups.length ? (
                 focused.groups.map((group) => (
-                  <div className="value-row" key={group.id}>
-                    <i style={{ background: categoryColor(group.id, categories) }} />
+                  <button
+                    className="value-row"
+                    key={group.id}
+                    aria-pressed={focus.category?.id === group.id}
+                    onClick={() =>
+                      select({ ...focus, category: { id: group.id, level: 'parent' } }, 'child')
+                    }
+                  >
+                    <i style={{ background: categoryColor(group.id, settings.categories) }} />
                     <span>{group.name}</span>
-                    <span>{formatHuman(group.ms)}</span>
+                    <span>{display(group.ms)}</span>
                     <b>{group.percent}%</b>
-                  </div>
+                  </button>
                 ))
               ) : (
                 <p className="hint">本期该档位没有记录。</p>
               )}
             </div>
           )}
+          {focus.category && (
+            <p className="tiny">
+              已聚焦 {settings.categories.find((item) => item.id === focus.category?.id)?.name} ·{' '}
+              {display(board.current.total)} · 日均 {display(board.current.total / summary.days)} ·{' '}
+              {display((100 * board.current.total) / summary.full, 'share')}
+            </p>
+          )}
         </>
-      ) : (
-        <p className="hint">这段时间还没有记录。</p>
       )}
-    </section>
-  );
-}
-
-export function TierTrendChart({
-  period,
-  sleepTotals,
-  settings,
-  focused,
-  chartLabel,
-}: {
-  period: CategoryPeriod;
-  sleepTotals: number[];
-  settings: Settings;
-  focused: Tier;
-  chartLabel: (period: CategoryPeriod, index: number) => string | null;
-}) {
-  const { categories, valueTiers } = settings;
-  const chart = useRef<HTMLElement>(null);
-  const [selected, setSelected] = useState<number | null>(null);
-  useLayoutEffect(() => {
-    chart.current?.scrollIntoView?.({ block: 'nearest' });
-  }, [focused.id]);
-  const trend = useMemo(
-    () => tierTrend(period, sleepTotals, focused.id, categories, valueTiers),
-    [period, sleepTotals, focused.id, categories, valueTiers],
-  );
-  const hour = 3600000;
-  const maxHours = Math.max(1, Math.ceil(Math.max(...trend.map((point) => point.ms)) / hour));
-  const title = `${focused.name}趋势与占比`;
-  const position = (index: number) => 36 + (index * 228) / (trend.length - 1);
-  const pointLabel = (index: number) => {
-    const { ms, percent } = trend[index];
-    return `${period.buckets[index].label} ${percent === null ? '无记录' : `${formatHuman(ms)} · ${percent.toFixed(1)}%`}`;
-  };
-  const series = (metric: 'duration' | 'share') => {
-    const values = trend.map(({ ms, percent }) =>
-      percent === null ? null : metric === 'duration' ? ms / (maxHours * hour) : percent / 100,
-    );
-    const path = values
-      .map((value, index) =>
-        value === null
-          ? ''
-          : `${values[index - 1] == null ? 'M' : 'L'}${position(index)},${114 - value * 104}`,
-      )
-      .join(' ');
-    return (
-      <g className={metric}>
-        <path d={path} fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" />
-        {values.map(
-          (value, index) =>
-            value !== null && (
-              <circle
-                key={index}
-                cx={position(index)}
-                cy={114 - value * 104}
-                r="2.6"
-                fill="currentColor"
-              />
-            ),
-        )}
-      </g>
-    );
-  };
-  return (
-    <section className="section stats-trend tier-trend" ref={chart}>
-      <div className="section-head">
-        <span>{title}</span>
-        <span className="small muted">{period.label}</span>
-      </div>
-      <div className="trend-key">
-        <span>投入时长</span>
-        <span>{period.mode === 'year' ? '每月' : '每日'}占比</span>
-        <output>{selected === null ? '点曲线看数值' : pointLabel(selected)}</output>
-      </div>
-      <svg viewBox="0 0 300 138" role="img" aria-label={title}>
-        {[0, 0.5, 1].map((ratio) => (
-          <g key={ratio} transform={`translate(0 ${114 - 104 * ratio})`}>
-            <line x1="32" x2="268" stroke="var(--line)" strokeDasharray="3 3" />
-            <text x="0" y="3">
-              {maxHours * ratio}h
-            </text>
-            <text x="300" y="3" textAnchor="end">
-              {ratio * 100}%
-            </text>
-          </g>
-        ))}
-        {series('duration')}
-        {series('share')}
-        {period.buckets.map((bucket, index) => (
-          <g key={bucket.key}>
-            {selected === index && (
-              <line
-                x1={position(index)}
-                x2={position(index)}
-                y1="10"
-                y2="114"
-                stroke="var(--muted)"
-                strokeDasharray="2 3"
-              />
-            )}
-            <text x={position(index)} y="133" textAnchor="middle">
-              {chartLabel(period, index)}
-            </text>
-            <rect
-              x={position(index) - 114 / (trend.length - 1)}
-              width={228 / (trend.length - 1)}
-              height="138"
-              fill="transparent"
-              onClick={() => setSelected(index)}
-            >
-              <title>{pointLabel(index)}</title>
-            </rect>
-          </g>
-        ))}
-      </svg>
     </section>
   );
 }

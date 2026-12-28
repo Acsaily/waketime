@@ -741,3 +741,66 @@
     grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 }
+.history-page .history-tabs button {
+  padding-inline: 3px;
+}
+.rhythm {
+  display: grid;
+  gap: 8px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.rhythm small {
+  color: #aab7c9;
+}
+.rhythm strong {
+  color: var(--accent-2);
+}
+.history-svg text {
+  font-size: 9px;
+  fill: #acbdd2;
+}
+.history-svg [role='button'] {
+  cursor: pointer;
+}
+.history-axis {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  text-align: center;
+  font-size: 12px;
+  line-height: 1.7;
+  color: #bad9ff;
+}
+.history-axis button,
+.sleep-ribbon button {
+  border: 0;
+  border-radius: 6px;
+  background: var(--card-2);
+  color: var(--accent-2);
+  padding: 0;
+  min-width: 0;
+}
+.history-axis button {
+  width: 38px;
+  height: 38px;
+  font-size: 22px;
+}
+.sleep-ribbon {
+  display: grid;
+  grid-template-columns: 29px repeat(31, minmax(0, 1fr));
+  gap: 2px;
+  margin-top: 4px;
+}
+.sleep-ribbon button {
+  height: 18px;
+  font-size: 10px;
+  border-radius: 2px;
+}
+.sleep-ribbon button[aria-pressed='true'] {
+  background: #324c69;
+}
+.history-chart-card .history-card-head {
+  flex-wrap: wrap;
+  gap: 5px;
+}

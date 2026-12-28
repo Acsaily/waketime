@@ -1,4 +1,4 @@
-import { isCategoryId, isHexColor, type CategoryCatalog } from './categories';
+import { isCategoryId, isHexColor, shortText, type CategoryCatalog } from './categories';
 
 export interface ValueTierDefinition {
   id: string;
@@ -6,6 +6,7 @@ export interface ValueTierDefinition {
   color: string;
   order: number;
   archived?: boolean;
+  note?: string;
 }
 
 export const TIER_TEMPLATES = {
@@ -51,7 +52,9 @@ export function parseValueTiers(input: unknown): ValueTierDefinition[] | undefin
       !Number.isFinite(item.order)
     )
       return undefined;
+    const note = shortText(item.note, 120);
     tiers.push({
+      ...(note ? { note } : {}),
       id: item.id,
       name: item.name.trim(),
       color: item.color,
@@ -85,7 +88,7 @@ export function resolveValueTier(
 export type ValueTierAction =
   | { kind: 'preset'; template: Template }
   | { kind: 'map'; categoryId: string; valueTierId: string | null }
-  | { kind: 'add' | 'edit'; id: string; name: string; color: string }
+  | { kind: 'add' | 'edit'; id: string; name: string; color: string; note?: string }
   | { kind: 'up' | 'down' | 'archive' | 'restore' | 'delete'; id: string };
 
 export function changeValueTiers(
@@ -96,6 +99,10 @@ export function changeValueTiers(
   let tiers = (settings.valueTiers ?? defaultValueTiers()).map((tier) => ({ ...tier }));
   if (action.kind === 'preset') {
     const preset = defaultValueTiers(action.template);
+    for (const item of preset) {
+      const note = tiers.find((tier) => tier.id === item.id)?.note;
+      if (note) item.note = note;
+    }
     tiers = [...preset, ...tiers.filter((item) => !preset.some((tier) => tier.id === item.id))];
   } else if (action.kind === 'map') {
     const category = categories.find((item) => item.id === action.categoryId);
@@ -122,6 +129,13 @@ export function changeValueTiers(
           if (tier || !isCategoryId(action.id)) throw new Error('档位 ID 不可用');
           tiers.push({ id: action.id, name, color: action.color, order: tiers.length });
         } else tiers[index] = { ...tier, name, color: action.color };
+        if (action.note !== undefined) {
+          const note = action.note.trim();
+          if (Array.from(note).length > 120) throw new Error('备注最多 120 字');
+          const target = tiers[action.kind === 'add' ? tiers.length - 1 : index];
+          if (note) target.note = note;
+          else delete target.note;
+        }
         break;
       }
       case 'up':

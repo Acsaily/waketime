@@ -1,306 +1,335 @@
-import { useId } from 'react';
-import type { DayMetric, WeekMetric } from '../../modules/analytics/index';
+import { useState } from 'react';
 import {
-  addLocalDaysMs,
+  axisLabel,
   formatClockMinutes,
   formatDateShort,
   formatSignedShort,
   formatSleepShort,
+  type Grain,
+  type sleepPeriod,
 } from '../../modules/analytics/index';
-import { formatHuman } from '../../modules/time-tracking/index';
+import {
+  DEFAULT_SLEEP_ANCHOR,
+  formatHuman,
+  type SleepAnchor,
+} from '../../modules/time-tracking/index';
 
-const W = 320;
-const COL = W / 7;
+type Period = ReturnType<typeof sleepPeriod>;
+type Slot = Period['slots'][number];
+type ChartProps = { period: Period; selected: number; onSelect: (index: number) => void };
+const clock = (minutes: number | null) => (minutes === null ? '—' : formatClockMinutes(minutes));
+const duration = (value: number | null) => (value === null ? '—' : formatHuman(value));
+const sample = (slot: Slot) => `${slot.label} · 已记录 ${slot.recordedDays} / ${slot.dayCount} 天`;
+const signed = (value: number | null) => (value === null ? '—' : formatSignedShort(value));
 
-function slotDate(week: WeekMetric, index: number): number {
-  return addLocalDaysMs(week.startMs, index);
-}
-
-function dayTitle(day: DayMetric | null): string {
-  if (!day) return '无记录';
-  return `总睡眠 ${formatHuman(day.totalSleepMs)}，入睡 ${formatClockMinutes(day.bedMinutes)}，起床 ${formatClockMinutes(day.wakeMinutes)}`;
-}
-
-export function DurationChart({ week, avgSleepMs }: { week: WeekMetric; avgSleepMs: number }) {
-  const gradientId = `hist-bars-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
-  const H = 126,
-    base = 98,
-    plotH = 64;
-  const minutes = week.days.map((d) => (d ? d.totalSleepMs / 60_000 : 0));
-  const maxMinutes = Math.max(9 * 60, Math.ceil(Math.max(...minutes) / 60) * 60);
-  const avgY = base - (avgSleepMs / 60_000 / maxMinutes) * plotH;
+function Plot({
+  period,
+  selected,
+  onSelect,
+  title,
+  kind,
+  note,
+}: ChartProps & {
+  title: string;
+  kind: 'duration' | 'interval' | 'drift';
+  note: string;
+}) {
+  const { slots } = period;
+  const width = 312 / slots.length;
+  const size = Math.min(20, width * 0.7);
+  const maximum = Math.max(9 * 3600000, ...slots.map((slot) => slot.avgSleepMs ?? 0));
+  const drifts = slots.flatMap((slot) => slot.drift ?? []);
+  const range = Math.max(3600000, ...drifts.map(Math.abs));
+  const start = Math.min(1200, period.earliest ?? 1200);
+  const end = Math.max(2160, period.lastWake ?? 2160);
+  const vertical = (minute: number) => 14 + (86 * (minute - start)) / (end - start);
+  const driftY = (ms: number) => 58 - (40 * ms) / range;
+  const height = (ms: number) => (80 * ms) / maximum;
+  const detail = (slot: Slot) =>
+    kind === 'drift'
+      ? `${signed(slot.drift)} · ${slot.comparable} 晚可比`
+      : kind === 'duration'
+        ? duration(slot.avgSleepMs)
+        : `${clock(slot.bed)} → ${clock(slot.wake)}`;
+  const active = slots[selected];
   return (
-    <svg
-      viewBox={`0 0 ${W} ${H}`}
-      className="history-svg"
-      role="img"
-      aria-label="本周每天总睡眠时长"
-    >
-      <defs>
-        <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="#7bd0ff" />
-          <stop offset="1" stopColor="#3f7dff" />
-        </linearGradient>
-      </defs>
-      <line
-        x1="6"
-        y1={avgY}
-        x2={W - 6}
-        y2={avgY}
-        stroke="#7bd0ff"
-        strokeWidth="1"
-        strokeDasharray="3 4"
-        opacity=".6"
-      />
-      {week.days.map((day, i) => {
-        const x = i * COL + COL / 2;
-        const date = slotDate(week, i);
-        return (
-          <g key={day?.dateKey ?? `empty-${i}`}>
-            <title>{`${formatDateShort(date)}：${dayTitle(day)}`}</title>
-            {day ? (
-              <>
+    <section className="history-chart-card">
+      <div className="history-card-head">
+        <span className="history-card-title">{title}</span>
+        <span className="small muted">
+          {active.label} · {detail(active)}
+        </span>
+      </div>
+      <svg className="history-svg" viewBox="0 0 320 126" role="group" aria-label={title}>
+        {kind === 'duration' && period.avgSleepMs !== null && (
+          <line
+            x1="4"
+            x2="316"
+            y1={102 - height(period.avgSleepMs)}
+            y2={102 - height(period.avgSleepMs)}
+            stroke="#7bd0ff"
+            strokeDasharray="3 4"
+          />
+        )}
+        {kind === 'interval' &&
+          [start, (start + end) / 2, end].map((value) => (
+            <g key={value}>
+              <line x1="4" x2="316" y1={vertical(value)} y2={vertical(value)} stroke="#344050" />
+              <text x="4" y={vertical(value) - 3}>
+                {clock(value)}
+              </text>
+            </g>
+          ))}
+        {kind === 'drift' && (
+          <>
+            {drifts.length > 1 && (
+              <rect
+                x="4"
+                width="312"
+                y={driftY(Math.max(...drifts))}
+                height={driftY(Math.min(...drifts)) - driftY(Math.max(...drifts))}
+                fill="#7bd0ff12"
+              />
+            )}
+            <line x1="4" x2="316" y1="58" y2="58" stroke="#677487" strokeDasharray="3 4" />
+            {!drifts.length && (
+              <text x="160" y="42" textAnchor="middle">
+                还没有可比较的相邻两晚
+              </text>
+            )}
+          </>
+        )}
+        {slots.map((slot, index) => {
+          const center = 4 + (index + 0.5) * width;
+          const offset = slot.drift;
+          const active = selected === index;
+          const color = (offset ?? 0) > 0 ? '#ff916f' : '#52d7b0';
+          return (
+            <g
+              key={slot.key}
+              role="button"
+              tabIndex={0}
+              aria-label={`${sample(slot)} · ${detail(slot)}`}
+              aria-pressed={active}
+              onClick={() => onSelect(index)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault();
+                  onSelect(index);
+                }
+              }}
+            >
+              <title>
+                {sample(slot)} · {detail(slot)}
+              </title>
+              <rect
+                x={center - width / 2}
+                width={width}
+                height="125"
+                rx="3"
+                fill={active ? '#7bd0ff20' : 'transparent'}
+              />
+              {kind === 'duration' && slot.avgSleepMs !== null && (
+                <>
+                  <rect
+                    x={center - size / 2}
+                    y={102 - height(slot.avgSleepMs)}
+                    width={size}
+                    height={height(slot.avgSleepMs)}
+                    rx="2"
+                    fill={active ? '#93e2ff' : '#548eff'}
+                  />
+                  {slots.length <= 7 && (
+                    <text x={center} y={96 - height(slot.avgSleepMs)} textAnchor="middle">
+                      {formatSleepShort(slot.avgSleepMs)}
+                    </text>
+                  )}
+                </>
+              )}
+              {kind === 'interval' && slot.bed !== null && slot.wake !== null && (
                 <rect
-                  x={x - 10}
-                  y={base - Math.max(3, (day.totalSleepMs / 60_000 / maxMinutes) * plotH)}
-                  width="20"
-                  height={Math.max(3, (day.totalSleepMs / 60_000 / maxMinutes) * plotH)}
-                  rx="4"
-                  fill={`url(#${gradientId})`}
+                  x={center - size / 2}
+                  y={vertical(slot.bed)}
+                  width={size}
+                  height={Math.max(1, vertical(slot.wake) - vertical(slot.bed))}
+                  rx="3"
+                  fill={active ? '#93e2ff' : '#857cf2'}
                 />
-                <text
-                  x={x}
-                  y={base - Math.max(3, (day.totalSleepMs / 60_000 / maxMinutes) * plotH) - 5}
-                  fontSize="8.6"
-                  fill="#b8d4ff"
-                  textAnchor="middle"
-                >
-                  {formatSleepShort(day.totalSleepMs)}
-                </text>
-              </>
-            ) : (
-              <>
-                <rect x={x - 9} y={base - 4} width="18" height="4" rx="2" fill="#2a3140" />
-                <text x={x} y={base + 15} fontSize="9" fill="#8b94a5" textAnchor="middle">
-                  —
-                </text>
-              </>
-            )}
-            <text x={x} y={base + 27} fontSize="9" fill="#8b94a5" textAnchor="middle">
-              {formatDateShort(date)}
-            </text>
-          </g>
-        );
-      })}
-    </svg>
-  );
-}
-
-const AXIS_START = 20 * 60;
-const AXIS_END = 38 * 60;
-
-export function IntervalChart({ week }: { week: WeekMetric }) {
-  const gradientId = `hist-sleep-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
-  const labelW = 46;
-  const plotW = W - labelW - 3;
-  const rowH = 23;
-  const top = 18;
-  const H = top + 7 * rowH + 21;
-  const recorded = week.days.filter((d): d is DayMetric => d !== null);
-  const axisStart = Math.min(
-    AXIS_START,
-    ...recorded.map((d) => Math.floor(d.bedMinutes / 60) * 60),
-  );
-  const axisEnd = Math.max(AXIS_END, ...recorded.map((d) => Math.ceil(d.wakeMinutes / 60) * 60));
-  const xOf = (axis: number) => labelW + ((axis - axisStart) / (axisEnd - axisStart)) * plotW;
-  const clampX = (x: number) => Math.max(labelW, Math.min(W - 3, x));
-  const ticks: number[] = [];
-  for (let tick = Math.ceil(axisStart / 360) * 360; tick <= axisEnd; tick += 360) ticks.push(tick);
-  if (!ticks.length || ticks[0] - axisStart >= 180) ticks.unshift(axisStart);
-  if (axisEnd - ticks[ticks.length - 1] >= 180) ticks.push(axisEnd);
-  return (
-    <svg
-      viewBox={`0 0 ${W} ${H}`}
-      className="history-svg"
-      role="img"
-      aria-label="本周每天入睡到起床的区间"
-    >
-      <defs>
-        <linearGradient
-          id={gradientId}
-          gradientUnits="userSpaceOnUse"
-          x1={labelW}
-          y1="0"
-          x2={W}
-          y2="0"
-        >
-          <stop offset="0" stopColor="#3f7dff" />
-          <stop offset="1" stopColor="#7bd0ff" />
-        </linearGradient>
-      </defs>
-      {ticks.map((tick) => {
-        const tx = xOf(tick);
-        return (
-          <g key={tick}>
-            <line x1={tx} y1={top - 2} x2={tx} y2={H - 20} stroke="#232a35" strokeWidth="1" />
-            <text x={tx} y={H - 7} fontSize="8.3" fill="#6f7888" textAnchor="middle">
-              {formatClockMinutes(tick)}
-            </text>
-          </g>
-        );
-      })}
-      {week.days.map((day, i) => {
-        const y = top + i * rowH + rowH / 2;
-        const date = slotDate(week, i);
-        return (
-          <g key={day?.dateKey ?? `empty-${i}`}>
-            <title>{`${formatDateShort(date)}：${dayTitle(day)}`}</title>
-            <text x="0" y={y + 3} fontSize="9.2" fill="#8b94a5">
-              {`周${['日', '一', '二', '三', '四', '五', '六'][new Date(date).getDay()]} ${new Date(date).getDate()}`}
-            </text>
-            {day ? (
-              (() => {
-                const x1 = clampX(xOf(day.bedMinutes));
-                const x2 = clampX(xOf(day.wakeMinutes));
-                const left = Math.min(x1, x2);
-                const width = Math.abs(x2 - x1);
-                return (
-                  <>
-                    <line
-                      x1={left}
-                      y1={y}
-                      x2={left + Math.max(2, width)}
-                      y2={y}
-                      stroke={`url(#${gradientId})`}
-                      strokeWidth="8"
-                      strokeLinecap="round"
-                    />
-                    {width > 74 ? (
-                      <text
-                        x={left + width / 2}
-                        y={y + 3}
-                        fontSize="8.5"
-                        fill="#06121f"
-                        textAnchor="middle"
-                        fontWeight="600"
-                      >
-                        {formatHuman(day.totalSleepMs)}
-                      </text>
-                    ) : null}
-                  </>
-                );
-              })()
-            ) : (
-              <text
-                x={labelW + plotW / 2}
-                y={y + 3}
-                fontSize="8.5"
-                fill="#596273"
-                textAnchor="middle"
-              >
-                —
-              </text>
-            )}
-          </g>
-        );
-      })}
-    </svg>
-  );
-}
-
-export function DriftChart({ week }: { week: WeekMetric }) {
-  const H = 132,
-    zeroY = 65,
-    plotH = 33;
-  const values = week.days.map((d) =>
-    d?.driftMs === null || d?.driftMs === undefined ? null : d.driftMs / 60_000,
-  );
-  const filled = values.filter((v): v is number => v !== null);
-  const range = Math.max(60, Math.ceil(Math.max(...filled.map(Math.abs), 60) / 30) * 30);
-  const y = (value: number) => zeroY - (value / range) * plotH;
-  const min = filled.length ? Math.min(...filled) : 0;
-  const max = filled.length ? Math.max(...filled) : 0;
-  return (
-    <svg
-      viewBox={`0 0 ${W} ${H}`}
-      className="history-svg"
-      role="img"
-      aria-label="本周每晚相对参考截止的偏移"
-    >
-      {filled.length > 1 && max > min ? (
-        <rect
-          x="4"
-          y={y(max)}
-          width={W - 8}
-          height={Math.max(2, y(min) - y(max))}
-          rx="4"
-          fill="rgba(123,208,255,.07)"
-          stroke="rgba(123,208,255,.16)"
-          strokeDasharray="2 4"
-        />
-      ) : null}
-      <line x1="4" y1={zeroY} x2={W - 4} y2={zeroY} stroke="#39414f" strokeWidth="1" />
-      <text x={W - 4} y="9" fontSize="8.2" fill="#8b94a5" textAnchor="end">
-        虚线 = 参考截止
-      </text>
-      {filled.length === 0 ? (
-        <text x={W / 2} y={zeroY - 12} fontSize="9.5" fill="#6f7888" textAnchor="middle">
-          还没有可比较的相邻两晚
-        </text>
-      ) : null}
-      {week.days.map((day, i) => {
-        const cx = i * COL + COL / 2;
-        const date = slotDate(week, i);
-        const value = values[i];
-        return (
-          <g key={day?.dateKey ?? `empty-${i}`}>
-            <title>{`${formatDateShort(date)}：${day && day.driftMs !== null ? formatSignedShort(day.driftMs) : '无法比较'}`}</title>
-            {value === null ? (
-              <text x={cx} y={zeroY + 4} fontSize="9" fill="#5c6575" textAnchor="middle">
-                —
-              </text>
-            ) : (
-              (() => {
-                const dy = y(value);
-                const late = value > 0;
-                return (
-                  <>
-                    <line
-                      x1={cx}
-                      y1={zeroY}
-                      x2={cx}
-                      y2={dy}
-                      stroke={late ? 'rgba(255,128,102,.55)' : 'rgba(61,220,151,.5)'}
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                    />
-                    <circle
-                      cx={cx}
-                      cy={dy}
-                      r="4"
-                      fill={late ? '#ff8066' : '#3ddc97'}
-                      stroke="#171b22"
-                      strokeWidth="2"
-                    />
+              )}
+              {kind === 'drift' && offset !== null && (
+                <>
+                  <line
+                    x1={center}
+                    x2={center}
+                    y1="58"
+                    y2={driftY(offset)}
+                    stroke={color}
+                    strokeWidth="2"
+                  />
+                  <circle cx={center} cy={driftY(offset)} r={Math.min(3, width / 3)} fill={color} />
+                  {slots.length <= 7 && (
                     <text
-                      x={cx}
-                      y={late ? dy - 7 : dy + 12}
-                      fontSize="8.2"
-                      fill={late ? '#ffab97' : '#7fe3ba'}
+                      x={center}
+                      y={driftY(offset) + (offset > 0 ? -6 : 11)}
                       textAnchor="middle"
                     >
-                      {formatSignedShort(value * 60_000)}
+                      {signed(offset)}
                     </text>
-                  </>
+                  )}
+                </>
+              )}
+              {(!slot.recordedDays || (kind === 'drift' && offset === null)) &&
+                slots.length <= 12 && (
+                  <text x={center} y="103" textAnchor="middle">
+                    —
+                  </text>
+                )}
+              <text x={center} y="121" textAnchor="middle">
+                {axisLabel(slots, index)}
+              </text>
+            </g>
+          );
+        })}
+      </svg>
+      <p className="history-chart-note">{note}</p>
+    </section>
+  );
+}
+
+function DurationChart(props: ChartProps) {
+  return (
+    <Plot
+      {...props}
+      title={props.period.slots.length === 7 ? '每天睡了多久' : '睡眠时长'}
+      kind="duration"
+      note={`含补觉，虚线为本期平均 ${duration(props.period.avgSleepMs)}。空白表示没有记录。`}
+    />
+  );
+}
+function IntervalChart(props: ChartProps) {
+  return (
+    <Plot
+      {...props}
+      title="睡眠区间"
+      kind="interval"
+      note="每条色带从主睡眠入睡延伸至起床，跨午夜连续显示。"
+    />
+  );
+}
+function DriftChart(props: ChartProps) {
+  return (
+    <Plot
+      {...props}
+      title="相对参考截止的偏移"
+      kind="drift"
+      note={`橙色晚睡，绿色提前。仅比较相邻两晚，按有符号偏移取均值。全期 ${props.period.comparable} 晚可比，平均绝对偏移 ${duration(props.period.avgAbsDriftMs)}。`}
+    />
+  );
+}
+
+export function HistoryCharts({
+  period,
+  grain,
+  target = DEFAULT_SLEEP_ANCHOR,
+  weekly,
+  onOpen,
+}: {
+  period: Period;
+  grain: Grain;
+  target?: SleepAnchor;
+  weekly: boolean;
+  onOpen: (date: number) => void;
+}) {
+  const [selected, onSelect] = useState(() =>
+    Math.max(0, period.slots.map((slot) => !!slot.recordedDays).lastIndexOf(true)),
+  );
+  const active = period.slots[selected];
+  const props = { period, selected, onSelect };
+  const spread = (first: number | null, last: number | null) =>
+    first === null || last === null
+      ? '—'
+      : `${clock(first)}–${clock(last)} · 跨度 ${duration((last - first) * 60000)}`;
+  return (
+    <>
+      <section className="history-chart-card rhythm">
+        {!weekly && (
+          <>
+            <span className="history-hero-kicker">
+              日均睡眠 · 已记录 {period.recordedDays} / {period.dayCount} 天
+            </span>
+            <strong className="history-hero-number mono">{duration(period.avgSleepMs)}</strong>
+            <span>
+              平均入睡 {clock(period.bed)} · 起床 {clock(period.wake)}
+            </span>
+            <span>入睡波动 {spread(period.earliest, period.latest)}</span>
+          </>
+        )}
+        <span>起床波动 {spread(period.firstWake, period.lastWake)}</span>
+        <strong>
+          目标锚点达标率 {period.hitRate === null ? '—' : `${(100 * period.hitRate).toFixed(1)}%`} ·{' '}
+          {period.hits} / {period.recordedDays} 晚
+        </strong>
+        <small>
+          按当前目标 {target.targetTime} 回看，主睡眠不晚于目标即达标。
+          {target.tonight ? '仅今晚调整按对应夜计算。' : ''}
+        </small>
+      </section>
+      {grain === 'board' && (
+        <section className="history-chart-card">
+          <div className="history-card-title">全年睡眠色带</div>
+          <p className="history-chart-note">
+            每格一天 · 睡眠越久蓝色越深 · 灰格无记录 · 点击查看当天
+          </p>
+          {period.ribbon.map((values, index) => (
+            <div className="sleep-ribbon" key={index}>
+              <button aria-pressed={index === selected} onClick={() => onSelect(index)}>
+                {index + 1}月
+              </button>
+              {values.map((amount, day) => {
+                const date = period.slots[index].dates[day];
+                return (
+                  <button
+                    key={date}
+                    disabled={amount === null}
+                    aria-label={`${formatDateShort(date)} ${duration(amount)}`}
+                    style={{
+                      background:
+                        amount === null
+                          ? 'var(--line)'
+                          : `hsl(211 85% ${90 - 50 * Math.min(1, amount / 43200000)}%)`,
+                    }}
+                    onClick={() => onOpen(date)}
+                  />
                 );
-              })()
-            )}
-            <text x={cx} y={H - 5} fontSize="8.8" fill="#8b94a5" textAnchor="middle">
-              {formatDateShort(date)}
-            </text>
-          </g>
-        );
-      })}
-    </svg>
+              })}
+            </div>
+          ))}
+        </section>
+      )}
+      <div className="history-axis">
+        <button aria-label="前一格" disabled={!selected} onClick={() => onSelect(selected - 1)}>
+          ‹
+        </button>
+        <span>
+          {sample(active)}
+          <br />
+          {duration(active.avgSleepMs)} · {clock(active.bed)}–{clock(active.wake)} ·{' '}
+          {signed(active.drift)}
+        </span>
+        <button
+          aria-label="后一格"
+          disabled={selected === period.slots.length - 1}
+          onClick={() => onSelect(selected + 1)}
+        >
+          ›
+        </button>
+      </div>
+      <DurationChart {...props} />
+      <IntervalChart {...props} />
+      <DriftChart {...props} />
+      <button className="btn ghost block" onClick={() => onOpen(active.dates[0])}>
+        查看 {active.label} 的日历明细
+      </button>
+    </>
   );
 }

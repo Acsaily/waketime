@@ -9,13 +9,25 @@ import {
   buildDayMetrics,
   buildMonthView,
   buildWeeks,
+  canNextPeriod,
+  canPrevPeriod,
+  dateKeyOfMs,
+  shiftPeriod,
+  sleepPeriod,
+  type Grain,
+  type StatsMode,
   monthsWithRecords,
   weekStats,
   type DayMetric,
   type MonthView,
 } from '../../modules/analytics/index';
 
-type Panel = 'week' | 'days';
+import { Granularity } from '../../shared/ui/PeriodControls';
+import { HistoryCharts } from './HistoryCharts';
+
+type Panel = StatsMode | 'days';
+const panels: Panel[] = ['week', 'month', 'year', 'days'];
+const titles = { week: '周趋势', month: '月', year: '年', days: '日历明细' };
 
 function monthOfDate(ms: number): { year: number; month: number } {
   const d = new Date(ms);
@@ -59,6 +71,8 @@ export function History({ api }: { api: AppApi }) {
   const [panel, setPanel] = useState<Panel>('week');
   const [slide, setSlide] = useState<'left' | 'right'>('right');
   const [weekKey, setWeekKey] = useState<string | null>(null);
+  const [anchor, setAnchor] = useState<number | null>(null);
+  const [grain, setGrain] = useState<Grain>('day');
   const [monthSel, setMonthSel] = useState<{ year: number; month: number } | null>(null);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [sheetOpen, setSheetOpen] = useState(false);
@@ -69,6 +83,15 @@ export function History({ api }: { api: AppApi }) {
   const activeStats = activeWeek ? weekStats(activeWeek) : null;
   const activeIndex = activeWeek ? weeks.findIndex((week) => week.key === activeWeek.key) : -1;
   const previousStats = activeIndex > 0 ? weekStats(weeks[activeIndex - 1]) : null;
+  const mode = panel === 'year' ? 'year' : panel === 'month' ? 'month' : 'week';
+  const date =
+    mode === 'week'
+      ? (activeWeek?.startMs ?? nowMinute)
+      : (anchor ?? latestDay?.dateMs ?? nowMinute);
+  const period = useMemo(
+    () => sleepPeriod(days, mode, date, grain, data.settings.sleepAnchor),
+    [days, mode, date, grain, data.settings.sleepAnchor],
+  );
 
   const fallbackMonth = latestDay ? monthOfDate(latestDay.dateMs) : monthOfDate(nowMinute);
   const activeMonth = monthSel ?? fallbackMonth;
@@ -89,7 +112,9 @@ export function History({ api }: { api: AppApi }) {
 
   const showPanel = (next: Panel) => {
     if (next === panel) return;
-    setSlide(next === 'days' ? 'left' : 'right');
+    setSlide(panels.indexOf(next) > panels.indexOf(panel) ? 'left' : 'right');
+    setGrain(next === 'year' ? 'month' : 'day');
+    setAnchor(null);
     setPanel(next);
     // 两个面板共用页面滚动；切面板时回到顶部，避免落在另一端的中段。
     window.scrollTo({ top: 0 });
@@ -112,7 +137,7 @@ export function History({ api }: { api: AppApi }) {
     const dx = touch.clientX - start.x;
     const dy = touch.clientY - start.y;
     if (Math.abs(dx) > 56 && Math.abs(dx) > Math.abs(dy) * 1.3) {
-      showPanel(dx < 0 ? 'days' : 'week');
+      showPanel(panels[panels.indexOf(panel) + (dx < 0 ? 1 : -1)] ?? panel);
     }
   };
 
@@ -126,6 +151,21 @@ export function History({ api }: { api: AppApi }) {
     setSelectedKey(null);
     setSheetOpen(false);
   };
+  const openDay = (date: number) => {
+    setMonthSel(monthOfDate(date));
+    setSelectedKey(dateKeyOfMs(date));
+    showPanel('days');
+  };
+  const charts = (
+    <HistoryCharts
+      key={`${mode}-${date}-${grain}`}
+      period={period}
+      target={data.settings.sleepAnchor}
+      grain={grain}
+      weekly={mode === 'week'}
+      onOpen={openDay}
+    />
+  );
 
   if (cycles.length === 0) {
     return (
@@ -146,40 +186,31 @@ export function History({ api }: { api: AppApi }) {
   return (
     <div className="page history-page" onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
       <div className="history-tabs" role="tablist" aria-label="历史视图切换">
-        <button
-          type="button"
-          role="tab"
-          id="tab-week"
-          aria-controls="panel-week"
-          aria-selected={panel === 'week'}
-          tabIndex={panel === 'week' ? 0 : -1}
-          onClick={() => showPanel('week')}
-          onKeyDown={(e) => {
-            if (e.key === 'ArrowRight') {
-              showPanel('days');
-              e.preventDefault();
-            }
-          }}
-        >
-          周趋势
-        </button>
-        <button
-          type="button"
-          role="tab"
-          id="tab-days"
-          aria-controls="panel-days"
-          aria-selected={panel === 'days'}
-          tabIndex={panel === 'days' ? 0 : -1}
-          onClick={() => showPanel('days')}
-          onKeyDown={(e) => {
-            if (e.key === 'ArrowLeft') {
-              showPanel('week');
-              e.preventDefault();
-            }
-          }}
-        >
-          每日明细
-        </button>
+        {panels.map((key, index) => (
+          <button
+            key={key}
+            type="button"
+            role="tab"
+            id={`tab-${key}`}
+            aria-label={key === 'days' ? '日历明细 · 每日明细' : titles[key]}
+            aria-controls={`panel-${key}`}
+            aria-selected={panel === key}
+            tabIndex={panel === key ? 0 : -1}
+            onClick={() => showPanel(key)}
+            onKeyDown={(event) => {
+              if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
+              event.preventDefault();
+              const next =
+                panels[
+                  (index + (event.key === 'ArrowRight' ? 1 : -1) + panels.length) % panels.length
+                ];
+              showPanel(next);
+              document.getElementById(`tab-${next}`)?.focus();
+            }}
+          >
+            {titles[key]}
+          </button>
+        ))}
       </div>
       <p className="history-swipe-tip" aria-hidden="true">
         左右滑动切换面板
@@ -199,6 +230,7 @@ export function History({ api }: { api: AppApi }) {
               active={activeWeek}
               stats={activeStats}
               previousStats={previousStats}
+              charts={charts}
               onSelectWeek={setWeekKey}
               onShowDays={() => showPanel('days')}
             />
@@ -208,6 +240,41 @@ export function History({ api }: { api: AppApi }) {
               <p className="hint">左右滑动周条，或回到有记录的周。</p>
             </div>
           )
+        ) : panel !== 'days' ? (
+          <div className="history-week-panel">
+            <div className="stats-period-nav">
+              <button
+                className="btn ghost stats-period-btn"
+                aria-label="上一个周期"
+                disabled={!canPrevPeriod(mode, date, weeks[0]?.startMs ?? null)}
+                onClick={() => setAnchor(shiftPeriod(mode, date, -1))}
+              >
+                ‹
+              </button>
+              <b>
+                {new Date(date).getFullYear()}年
+                {mode === 'month' && `${new Date(date).getMonth() + 1}月`}
+              </b>
+              <button className="chip" onClick={() => setAnchor(nowMinute)}>
+                回本期
+              </button>
+              <button
+                className="btn ghost stats-period-btn"
+                aria-label="下一个周期"
+                disabled={!canNextPeriod(mode, date, nowMinute)}
+                onClick={() => setAnchor(shiftPeriod(mode, date, 1))}
+              >
+                ›
+              </button>
+            </div>
+            <Granularity history mode={mode} grain={grain} onChange={setGrain} />
+            {grain === 'week' && (
+              <small className="muted">
+                {mode === 'month' ? '仅计算月内有记录的天数' : '跨年不足 4 天并入年内相邻周'}
+              </small>
+            )}
+            {charts}
+          </div>
         ) : (
           <HistoryMonthPanel
             view={monthView}

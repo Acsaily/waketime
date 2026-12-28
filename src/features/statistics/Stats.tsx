@@ -7,15 +7,15 @@ import { PRE_SLEEP_CATEGORY } from '../../modules/classification/index';
 import {
   buildCategoryDayTotals,
   buildCategoryPeriod,
-  bucketSleepTotals,
+  buildBoard,
   canNextPeriod,
   canPrevPeriod,
-  categoryEntries,
-  percentMap,
   shiftPeriod,
   type StatsLevel,
   type StatsMode,
-  type StatsView,
+  type BoardFocus,
+  type Grain,
+  type Measure,
 } from '../../modules/analytics/index';
 import { buildDayMetrics, formatDateShort } from '../../modules/analytics/index';
 import { formatClock, formatHuman } from '../../modules/time-tracking/index';
@@ -24,6 +24,8 @@ import { ValueTierManager } from '../../shared/ui/ValueTierManager';
 import { SegmentEditor } from '../../shared/ui/SegmentEditor';
 import { CategoryPicker } from '../../shared/ui/CategoryPicker';
 import { Sheet } from '../../shared/ui/Sheet';
+import { Granularity, Options } from '../../shared/ui/PeriodControls';
+import { defaults, coverage, type Preferences } from './boardControls';
 
 type Panel = 'stats' | 'manage';
 
@@ -33,17 +35,24 @@ const MODES: Array<{ key: StatsMode; label: string }> = [
   { key: 'year', label: '年' },
 ];
 
-export function Stats({ api }: { api: AppApi }) {
+export function Stats({
+  api,
+  storage,
+}: {
+  api: AppApi;
+  storage?: { read: () => Preferences; write: (value: Preferences) => void };
+}) {
   const { data, now, live, error } = api;
   const nowMinute = Math.floor(now / 60_000) * 60_000;
   const [panel, setPanel] = useState<Panel>('stats');
   const [slide, setSlide] = useState<'left' | 'right'>('right');
   const [mode, setMode] = useState<StatsMode>('week');
-  const [anchor, setAnchor] = useState(() => Date.now());
-  const [view, setView] = useState<StatsView>('total');
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [anchor, setAnchor] = useState(nowMinute);
+  const [preferences, setPreferences] = useState(() => storage?.read() ?? defaults);
+  const [measure, setMeasure] = useState<Measure>('total');
+  const [grain, setGrain] = useState<Grain>('day');
+  const [focus, setFocus] = useState<BoardFocus>({});
   const [level, setLevel] = useState<StatsLevel>('parent');
-  const [drillParentId, setDrillParentId] = useState<string | null>(null);
   const [allocating, setAllocating] = useState<PendingSegmentRow | null>(null);
   const [allocateTarget, setAllocateTarget] = useState<CategoryId | null>(null);
   const [editor, setEditor] = useState<{ cycleId: string; segment: Segment } | null>(null);
@@ -77,13 +86,10 @@ export function Stats({ api }: { api: AppApi }) {
     () => buildCategoryPeriod(days, mode, anchor, nowMinute, dayTotals),
     [days, mode, anchor, nowMinute, dayTotals],
   );
-  const entries = useMemo(
-    () => categoryEntries(period, data.settings.categories, level, drillParentId),
-    [period, data.settings.categories, level, drillParentId],
+  const board = useMemo(
+    () => buildBoard(days, period, nowMinute, data.settings, grain, measure, focus, level),
+    [days, period, nowMinute, data.settings, grain, measure, focus, level],
   );
-  const sleepTotals = useMemo(() => bucketSleepTotals(period, dayTotals), [period, dayTotals]);
-  const levelTotalMs = useMemo(() => entries.reduce((sum, entry) => sum + entry.ms, 0), [entries]);
-  const pct = useMemo(() => percentMap(entries, levelTotalMs), [entries, levelTotalMs]);
   const earliestMs = useMemo(
     () => (cycles.length ? Math.min(...cycles.map((c) => c.wakeAtMs)) : null),
     [cycles],
@@ -129,27 +135,35 @@ export function Stats({ api }: { api: AppApi }) {
   };
 
   const switchMode = (next: StatsMode) => {
+    if (next === mode) return;
     setMode(next);
-    setAnchor(Date.now());
+    setGrain(next === 'year' ? 'month' : 'day');
+    navigate(nowMinute);
     setMessage(null);
   };
 
-  const changeLevel = (next: StatsLevel) => {
-    setLevel(next);
-    setDrillParentId(null);
-    setSelectedId(null);
+  const navigate = (date: number) => {
+    setAnchor(date);
+    setFocus({ ...focus, slot: undefined });
   };
-
-  const drillInto = (parentId: string) => {
-    setLevel('child');
-    setDrillParentId(parentId);
-    setSelectedId(null);
+  const choose = (patch: Partial<Preferences>) => {
+    const next = { ...preferences, ...patch };
+    setPreferences(next);
+    storage?.write(next);
+    if (patch.value && patch.value !== 'board' && grain === 'board') setGrain('month');
   };
-
-  const backToParents = () => {
-    setDrillParentId(null);
-    setSelectedId(null);
+  const select = (next: BoardFocus, nextLevel: StatsLevel = level) => {
+    setFocus(next);
+    setLevel(nextLevel);
   };
+  const focusName = [
+    focus.tier !== undefined &&
+      (board.composition.rows.find((item) => item.id === focus.tier)?.name ?? '未映射'),
+    focus.category && data.settings.categories.find((item) => item.id === focus.category?.id)?.name,
+    focus.slot?.label,
+  ]
+    .filter(Boolean)
+    .join(' · ');
 
   const allocate = (row: PendingSegmentRow, category: CategoryId) => {
     if (locked.current) return;
@@ -249,21 +263,58 @@ export function Stats({ api }: { api: AppApi }) {
                   className="btn ghost stats-period-btn"
                   aria-label="上一个周期"
                   disabled={!canPrevPeriod(mode, anchor, earliestMs)}
-                  onClick={() => setAnchor(shiftPeriod(mode, anchor, -1))}
+                  onClick={() => navigate(shiftPeriod(mode, anchor, -1))}
                 >
                   ‹
                 </button>
                 <b>{period.label}</b>
                 <button
+                  className="chip"
+                  disabled={period.ongoing}
+                  onClick={() => navigate(nowMinute)}
+                >
+                  回本期
+                </button>
+                <button
                   type="button"
                   className="btn ghost stats-period-btn"
                   aria-label="下一个周期"
                   disabled={!canNextPeriod(mode, anchor, nowMinute)}
-                  onClick={() => setAnchor(shiftPeriod(mode, anchor, 1))}
+                  onClick={() => navigate(shiftPeriod(mode, anchor, 1))}
                 >
                   ›
                 </button>
               </div>
+              <Granularity
+                mode={mode}
+                grain={grain}
+                onChange={(next) => {
+                  navigate(anchor);
+                  setGrain(next);
+                  if (next === 'board') choose({ value: 'board' });
+                }}
+              />
+              <Options
+                label="数值口径"
+                options={{ total: '合计', average: '日均', share: '占比%' }}
+                value={measure}
+                onChange={setMeasure}
+              />
+              <div className="board-caption">
+                <span>{coverage(board.coverage)} · 空白日不计</span>
+                {focusName && (
+                  <button className="chip" onClick={() => select({}, 'parent')}>
+                    {focusName} ×
+                  </button>
+                )}
+              </div>
+              {grain === 'week' && (
+                <small className="muted">
+                  {mode === 'month'
+                    ? '按月内有记录的天数计算每周日均'
+                    : '按周一分组，跨年不足 4 天并入年内相邻周'}
+                </small>
+              )}
             </div>
 
             {cycles.length === 0 ? (
@@ -274,30 +325,23 @@ export function Stats({ api }: { api: AppApi }) {
             ) : (
               <CategoryStatsPanel
                 period={period}
-                entries={entries}
-                pct={pct}
-                totalMs={levelTotalMs}
-                view={view}
-                onViewChange={setView}
-                selectedId={selectedId}
-                onSelectId={(id) => {
-                  setSelectedId(id);
-                  setView('single');
+                controls={{
+                  board,
+                  focus,
+                  select,
+                  level,
+                  measure,
+                  preferences,
+                  choose,
+                  settings: data.settings,
                 }}
                 pending={pending}
-                settings={data.settings}
-                sleepTotals={sleepTotals}
                 busy={busy}
                 onAllocate={(row) => {
                   setAllocating(row);
                   setAllocateTarget(null);
                 }}
                 onEditPending={(row) => setEditor({ cycleId: row.cycleId, segment: row.segment })}
-                level={level}
-                onLevelChange={changeLevel}
-                drillParentId={drillParentId}
-                onDrill={drillInto}
-                onBack={backToParents}
               />
             )}
 

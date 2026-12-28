@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 import type { WeekMetric, WeekStats } from '../../modules/analytics/index';
 import {
   formatClockMinutes,
@@ -9,7 +9,6 @@ import {
   msOfDateKey,
 } from '../../modules/analytics/index';
 import { formatHuman } from '../../modules/time-tracking/index';
-import { DriftChart, DurationChart, IntervalChart } from './HistoryCharts';
 
 function weekAvgSleep(week: WeekMetric): number | null {
   let total = 0;
@@ -27,6 +26,7 @@ export function HistoryWeekPanel({
   active,
   stats,
   previousStats,
+  charts,
   onSelectWeek,
   onShowDays,
 }: {
@@ -34,6 +34,7 @@ export function HistoryWeekPanel({
   active: WeekMetric;
   stats: WeekStats;
   previousStats: WeekStats | null;
+  charts: ReactNode;
   onSelectWeek: (key: string) => void;
   onShowDays: () => void;
 }) {
@@ -47,7 +48,7 @@ export function HistoryWeekPanel({
     const current = rail?.querySelector<HTMLElement>('[aria-current="true"]');
     if (!rail || !current) return;
     const left = current.offsetLeft - (rail.clientWidth - current.offsetWidth) / 2;
-    rail.scrollTo({ left: Math.max(0, left), behavior: 'smooth' });
+    rail.scrollTo?.({ left: Math.max(0, left), behavior: 'smooth' });
   }, [active.key]);
 
   useEffect(
@@ -134,7 +135,11 @@ export function HistoryWeekPanel({
               }}
             >
               <b>{formatWeekRange(week)}</b>
-              <span>{average === null ? '无记录' : `均睡 ${formatHuman(average)}`}</span>
+              <span>
+                {average === null
+                  ? '无记录'
+                  : `均睡 ${formatHuman(average)} · ${week.days.filter(Boolean).length}/7`}
+              </span>
             </button>
           );
         })}
@@ -144,7 +149,7 @@ export function HistoryWeekPanel({
         <div className="history-hero-top">
           <div>
             <div className="history-hero-kicker">
-              {formatWeekRange(active)} · 平均总睡眠 · {stats.recordedDays} 天记录
+              {formatWeekRange(active)} · 平均总睡眠 · 已记录 {stats.recordedDays} / 7 天
             </div>
             <div className="history-hero-number mono">{formatHuman(stats.avgSleepMs)}</div>
           </div>
@@ -192,38 +197,7 @@ export function HistoryWeekPanel({
         </div>
       </section>
 
-      <section className="history-chart-card">
-        <div className="history-card-head">
-          <span className="history-card-title">相对参考截止的偏移</span>
-          <span className="muted small">{stats.drifts.length} 晚可比</span>
-        </div>
-        <DriftChart week={active} />
-        <p className="history-chart-note">
-          正数（橙）表示比参考截止晚睡，负数（绿）表示提前。浅色带是本周偏移范围；缺下一晚记录显示「—」，不跨日硬算。
-        </p>
-      </section>
-
-      <section className="history-chart-card">
-        <div className="history-card-head">
-          <span className="history-card-title">每天睡了多久</span>
-          <span className="muted small">总睡眠含补觉</span>
-        </div>
-        <DurationChart week={active} avgSleepMs={stats.avgSleepMs} />
-        <p className="history-chart-note">
-          虚线是本周平均 {formatHuman(stats.avgSleepMs)}；灰色短柱表示没有记录。
-        </p>
-      </section>
-
-      <section className="history-chart-card">
-        <div className="history-card-head">
-          <span className="history-card-title">睡眠区间</span>
-          <span className="muted small">入睡 → 起床</span>
-        </div>
-        <IntervalChart week={active} />
-        <p className="history-chart-note">
-          同一行左侧是入睡、右侧是起床。条越长睡得越久；整列左右移动，就是入睡时间的波动。
-        </p>
-      </section>
+      {charts}
 
       <section className="history-insight">
         <div className="history-card-head">
