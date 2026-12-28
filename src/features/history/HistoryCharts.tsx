@@ -35,7 +35,9 @@ function Plot({
   note: string;
 }) {
   const { slots } = period;
-  const width = 312 / slots.length;
+  const plotLeft = kind === 'interval' ? 42 : 4;
+  const plotRight = 316;
+  const width = (plotRight - plotLeft) / slots.length;
   const size = Math.min(20, width * 0.7);
   const maximum = Math.max(9 * 3600000, ...slots.map((slot) => slot.avgSleepMs ?? 0));
   const drifts = slots.flatMap((slot) => slot.drift ?? []);
@@ -63,8 +65,8 @@ function Plot({
       <svg className="history-svg" viewBox="0 0 320 126" role="group" aria-label={title}>
         {kind === 'duration' && period.avgSleepMs !== null && (
           <line
-            x1="4"
-            x2="316"
+            x1={plotLeft}
+            x2={plotRight}
             y1={102 - height(period.avgSleepMs)}
             y2={102 - height(period.avgSleepMs)}
             stroke="#7bd0ff"
@@ -74,8 +76,14 @@ function Plot({
         {kind === 'interval' &&
           [start, (start + end) / 2, end].map((value) => (
             <g key={value}>
-              <line x1="4" x2="316" y1={vertical(value)} y2={vertical(value)} stroke="#344050" />
-              <text x="4" y={vertical(value) - 3}>
+              <line
+                x1={plotLeft}
+                x2={plotRight}
+                y1={vertical(value)}
+                y2={vertical(value)}
+                stroke="#344050"
+              />
+              <text x={plotLeft - 6} y={vertical(value) - 3} textAnchor="end">
                 {clock(value)}
               </text>
             </g>
@@ -100,7 +108,10 @@ function Plot({
           </>
         )}
         {slots.map((slot, index) => {
-          const center = 4 + (index + 0.5) * width;
+          const columnLeft = plotLeft + index * width;
+          const center = columnLeft + width / 2;
+          const barHeight = height(slot.avgSleepMs ?? 0);
+          const labelY = 102 - barHeight - 6;
           const offset = slot.drift;
           const active = selected === index;
           const color = (offset ?? 0) > 0 ? '#ff916f' : '#52d7b0';
@@ -123,7 +134,7 @@ function Plot({
                 {sample(slot)} · {detail(slot)}
               </title>
               <rect
-                x={center - width / 2}
+                x={columnLeft}
                 width={width}
                 height="125"
                 rx="3"
@@ -133,16 +144,26 @@ function Plot({
                 <>
                   <rect
                     x={center - size / 2}
-                    y={102 - height(slot.avgSleepMs)}
+                    y={102 - barHeight}
                     width={size}
-                    height={height(slot.avgSleepMs)}
+                    height={barHeight}
                     rx="2"
                     fill={active ? '#93e2ff' : '#548eff'}
                   />
                   {slots.length <= 7 && (
-                    <text x={center} y={96 - height(slot.avgSleepMs)} textAnchor="middle">
-                      {formatSleepShort(slot.avgSleepMs)}
-                    </text>
+                    <>
+                      <rect
+                        x={center - 17}
+                        y={labelY - 10}
+                        width="34"
+                        height="14"
+                        rx="3"
+                        fill="var(--card, #171b22)"
+                      />
+                      <text x={center} y={labelY} textAnchor="middle">
+                        {formatSleepShort(slot.avgSleepMs)}
+                      </text>
+                    </>
                   )}
                 </>
               )}

@@ -108,6 +108,120 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe('历史周趋势图的标签边界', () => {
+  function renderCharts() {
+    const { api } = fakeApi();
+    const nights = [
+      [6, 39, 704],
+      [16, 43, 428],
+      [8, 0, 428],
+      [8, 0, 450],
+      [8, 0, 450],
+      [8, 0, 450],
+      [11, 7, 590],
+    ];
+    api.data.cycles = nights.map(([hour, minute, duration], index) => {
+      const wakeAtMs = new Date(2026, 11, 21 + index, hour, minute).getTime();
+      const sleepDurationMs = duration * 60_000;
+      return {
+        ...cycle([], `night-${index}`),
+        wakeAtMs,
+        sleepAtMs: wakeAtMs - sleepDurationMs,
+        sleepDurationMs,
+        closedAtMs: wakeAtMs,
+      };
+    });
+    render(<style>{readFileSync('src/features/history/history.css', 'utf8')}</style>);
+    render(<History api={{ ...api, live: null, now: new Date(2026, 11, 28).getTime() }} />);
+  }
+
+  function coordinate(element: Element, name: string) {
+    expect(element).toHaveAttribute(name);
+    return Number(element.getAttribute(name));
+  }
+
+  it('区间图的参考线、选区和色带均在时间轴右侧，日期居中且完整', () => {
+    renderCharts();
+    const chart = screen.getByRole('group', { name: '睡眠区间' });
+    const times = ['18:55', '05:49', '16:43'].map((time) => within(chart).getByText(time));
+    for (const time of times) expect(time).toHaveAttribute('text-anchor', 'end');
+    const right = Math.max(...times.map((time) => coordinate(time, 'x')));
+    const lines = chart.querySelectorAll('line');
+    expect(lines).toHaveLength(3);
+    const left = coordinate(lines[0], 'x1');
+    expect(left - right).toBeGreaterThanOrEqual(6);
+    for (const line of lines) {
+      expect(coordinate(line, 'x1')).toBe(left);
+      expect(coordinate(line, 'x2')).toBe(316);
+    }
+    const columns = within(chart).getAllByRole('button');
+    expect(columns).toHaveLength(7);
+    columns.forEach((column, index) => {
+      const rects = column.querySelectorAll('rect');
+      expect(rects).toHaveLength(2);
+      const date = within(column).getByText(`12/${21 + index}`);
+      expect(date).toHaveAttribute('text-anchor', 'middle');
+      const center = coordinate(date, 'x');
+      expect(center).toBeCloseTo(left + ((index + 0.5) * (316 - left)) / 7);
+      for (const rect of rects) {
+        const start = coordinate(rect, 'x');
+        const width = coordinate(rect, 'width');
+        expect(start).toBeGreaterThan(right);
+        expect(start).toBeGreaterThanOrEqual(left - 1e-6);
+        expect(start + width).toBeLessThanOrEqual(316 + 1e-6);
+        expect(start + width / 2).toBeCloseTo(center);
+      }
+      expect(coordinate(rects[0], 'width')).toBeGreaterThan(30);
+    });
+  });
+
+  it('时长图每个数值的底垫盖住平均线，最高柱的底垫也在画布内', () => {
+    renderCharts();
+    const chart = screen.getByRole('group', { name: '每天睡了多久' });
+    const average = chart.querySelector('line[stroke-dasharray]')!;
+    const labels = within(chart).getAllByText(/^\d+h\d{2}$/);
+    expect(labels).toHaveLength(7);
+    expect(labels[0]).toHaveTextContent('11h44');
+    expect(labels[1]).toHaveTextContent('7h08');
+    for (const label of labels) {
+      const pad = label.previousElementSibling!;
+      expect(pad.tagName).toBe('rect');
+      expect(pad).toHaveAttribute('fill', 'var(--card, #171b22)');
+      expect(average.compareDocumentPosition(pad) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      const width = coordinate(pad, 'width');
+      expect(width).toBeGreaterThanOrEqual(30);
+      expect(coordinate(pad, 'x') + width / 2).toBeCloseTo(coordinate(label, 'x'));
+      const top = coordinate(pad, 'y');
+      const bottom = top + coordinate(pad, 'height');
+      const baseline = coordinate(label, 'y');
+      expect(top).toBeGreaterThanOrEqual(0);
+      expect(bottom).toBeLessThanOrEqual(126);
+      expect(baseline - top).toBeGreaterThanOrEqual(9);
+      expect(bottom - baseline).toBeGreaterThanOrEqual(3);
+      if (label.textContent === '7h08') {
+        expect(coordinate(average, 'y1')).toBeGreaterThan(top);
+        expect(coordinate(average, 'y1')).toBeLessThan(bottom);
+      }
+    }
+  });
+
+  it('窄屏卡头允许详情换行，卡片和卡头均不裁切时间', () => {
+    renderCharts();
+    const detail = screen.getByText('12/27 · 01:17 → 11:07');
+    const head = detail.closest('.history-card-head')!;
+    const card = head.closest('.history-chart-card')!;
+    expect(getComputedStyle(head).display).toBe('flex');
+    expect(getComputedStyle(head).flexWrap).toBe('wrap');
+    expect(getComputedStyle(head).gap).toBe('4px 10px');
+    expect(getComputedStyle(detail).minWidth).toBe('0px');
+    expect(getComputedStyle(detail).overflowWrap).toBe('anywhere');
+    for (const element of [card, head, detail]) {
+      expect(getComputedStyle(element).overflow).not.toMatch(/hidden|clip/);
+      expect(getComputedStyle(element).overflowX).not.toMatch(/hidden|clip/);
+    }
+  });
+});
+
 describe('BL-24 页面联动', () => {
   function renderWeek() {
     const { api } = fakeApi();

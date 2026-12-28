@@ -341,12 +341,24 @@
   padding: 14px 16px;
 }
 
+.history-chart-card {
+  min-width: 0;
+  max-width: 100%;
+}
+
 .history-card-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   justify-content: space-between;
-  gap: 10px;
+  gap: 4px 10px;
   margin-bottom: 10px;
+}
+.history-card-head .small {
+  min-width: 0;
+  margin-inline-start: auto;
+  text-align: right;
+  overflow-wrap: anywhere;
 }
 .history-card-title {
   font-size: 13.5px;
@@ -799,8 +811,4 @@
 }
 .sleep-ribbon button[aria-pressed='true'] {
   background: #324c69;
-}
-.history-chart-card .history-card-head {
-  flex-wrap: wrap;
-  gap: 5px;
 }
